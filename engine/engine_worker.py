@@ -27,6 +27,7 @@ def stop(_signum, _frame):
 
 def refresh_queue_metrics():
     try:
+        QUEUE_DEPTH.clear()
         with db() as connection:
             if JOB_TYPES:
                 rows = connection.execute(
