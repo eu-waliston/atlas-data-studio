@@ -7,6 +7,9 @@ import tempfile
 import threading
 import time
 import uuid
+import re
+from contextlib import contextmanager
+from functools import wraps
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +22,8 @@ import psutil
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
+from fastapi import Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -37,17 +42,78 @@ S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "atlas-s3-secret-change-me")
 STAGING_DIR = Path(os.getenv("STAGING_DIR", "/data/uploads"))
 MAX_ROWS = int(os.getenv("MAX_ASYNC_DATASET_ROWS", "2000000"))
 WORKER_POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "1.5"))
+S3_REGION = os.getenv("S3_REGION", "us-east-1")
+PARQUET_CACHE_DIR = Path(os.getenv("PARQUET_CACHE_DIR", "/data/cache"))
+PARQUET_CACHE_MAX_BYTES = int(os.getenv("PARQUET_CACHE_MAX_BYTES", str(20 * 1024 * 1024 * 1024)))
+PARQUET_CACHE_TTL_SECONDS = int(os.getenv("PARQUET_CACHE_TTL_SECONDS", "86400"))
+DUCKDB_THREADS = max(1, min(32, int(os.getenv("DUCKDB_THREADS", "4"))))
+DUCKDB_MEMORY_LIMIT = os.getenv("DUCKDB_MEMORY_LIMIT", "2GB")
+if not re.fullmatch(r"\d+(?:KB|MB|GB|TB)", DUCKDB_MEMORY_LIMIT.upper()):
+    raise RuntimeError("DUCKDB_MEMORY_LIMIT must look like 512MB or 2GB.")
+MAX_QUERY_CONCURRENCY = max(1, min(32, int(os.getenv("QUERY_CONCURRENCY", "4"))))
+QUERY_SEMAPHORE = threading.BoundedSemaphore(MAX_QUERY_CONCURRENCY)
+CACHE_LOCK_GUARD = threading.Lock()
+CACHE_LOCKS: dict[str, threading.Lock] = {}
+CACHE_HITS = Counter("atlas_engine_parquet_cache_hits_total", "Parquet cache hits.")
+CACHE_MISSES = Counter("atlas_engine_parquet_cache_misses_total", "Parquet cache misses.")
+CACHE_BYTES = Gauge("atlas_engine_parquet_cache_bytes", "Current Parquet cache size in bytes.")
+HTTP_REQUESTS = Counter("atlas_engine_http_requests_total", "Analytics API requests.", ["method", "path", "status"])
+HTTP_DURATION = Histogram("atlas_engine_http_request_duration_seconds", "Analytics API request latency.", ["method", "path"])
+ANALYTICS_JOBS = Counter("atlas_engine_jobs_total", "Analytics worker jobs.", ["job_type", "result"])
+STORAGE_DELETIONS = Counter("atlas_engine_storage_deletions_total", "Object storage deletion jobs.", ["result"])
 
 s3 = boto3.client(
     "s3",
     endpoint_url=S3_ENDPOINT,
     aws_access_key_id=S3_ACCESS_KEY,
     aws_secret_access_key=S3_SECRET_KEY,
-    region_name="us-east-1",
+    region_name=S3_REGION,
     config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3, "mode": "standard"}),
 )
 
-app = FastAPI(title="Atlas Analytics Engine", version="1.0.0")
+app = FastAPI(title="Atlas Analytics Engine", version="1.1.0")
+
+
+@app.middleware("http")
+async def prometheus_http_metrics(request: Request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    path = request.url.path
+    HTTP_REQUESTS.labels(request.method, path, str(response.status_code)).inc()
+    HTTP_DURATION.labels(request.method, path).observe(time.perf_counter() - started)
+    return response
+
+
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@contextmanager
+def query_slot():
+    if not QUERY_SEMAPHORE.acquire(timeout=1.0):
+        raise HTTPException(status_code=429, detail="Analytics concurrency limit reached; retry shortly.")
+    try:
+        yield
+    finally:
+        QUERY_SEMAPHORE.release()
+
+
+def query_concurrency_limited(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with query_slot():
+            return function(*args, **kwargs)
+    return wrapped
+
+
+def duckdb_connect():
+    connection = duckdb.connect()
+    connection.execute(f"SET threads={DUCKDB_THREADS}")
+    connection.execute(f"SET memory_limit='{DUCKDB_MEMORY_LIMIT}'")
+    connection.execute("SET preserve_insertion_order=false")
+    connection.execute("SET temp_directory='/tmp/atlas-duckdb'")
+    return connection
 
 
 def db():
@@ -112,15 +178,49 @@ def read_asset(dataset_id: str, version: int) -> tuple[dict, dict]:
 
 
 def download_parquet(asset: dict) -> Path:
-    handle = tempfile.NamedTemporaryFile(prefix="atlas-", suffix=".parquet", delete=False)
-    path = Path(handle.name)
-    handle.close()
-    try:
-        s3.download_file(S3_BUCKET, asset["parquet_object_key"], str(path))
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-    return path
+    PARQUET_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    key = str(asset["parquet_object_key"])
+    checksum = str(asset.get("checksum_sha256") or "")
+    cache_id = hashlib.sha256((key + ":" + checksum).encode("utf-8")).hexdigest()
+    target = PARQUET_CACHE_DIR / (cache_id + ".parquet")
+    with CACHE_LOCK_GUARD:
+        lock = CACHE_LOCKS.setdefault(cache_id, threading.Lock())
+    with lock:
+        if target.is_file():
+            age = time.time() - target.stat().st_mtime
+            if age <= PARQUET_CACHE_TTL_SECONDS:
+                os.utime(target, None)
+                CACHE_HITS.inc()
+                return target
+            target.unlink(missing_ok=True)
+
+        CACHE_MISSES.inc()
+        temporary = PARQUET_CACHE_DIR / (cache_id + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            s3.download_file(S3_BUCKET, key, str(temporary))
+            actual_checksum = checksum_file(temporary)
+            if checksum and not hmac.compare_digest(actual_checksum, checksum):
+                raise ValueError("Parquet checksum mismatch for " + key)
+            os.replace(temporary, target)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    evict_parquet_cache(exclude=target)
+    return target
+
+
+def evict_parquet_cache(exclude: Path | None = None):
+    files = [path for path in PARQUET_CACHE_DIR.glob("*.parquet") if path.is_file()]
+    total = sum(path.stat().st_size for path in files)
+    now = time.time()
+    for path in sorted(files, key=lambda item: item.stat().st_atime):
+        age = now - path.stat().st_mtime
+        if path != exclude and (total > PARQUET_CACHE_MAX_BYTES or age > PARQUET_CACHE_TTL_SECONDS):
+            size = path.stat().st_size
+            path.unlink(missing_ok=True)
+            total -= size
+    CACHE_BYTES.set(max(total, 0))
 
 
 def coerce_parquet_value(value: Any, kind: str, column: str, row_number: int):
@@ -154,7 +254,7 @@ def build_parquet_from_postgres(dataset_id: str, version: int, columns: list[dic
         column_type = column.get("type")
         sql_type = "DOUBLE" if column_type == "number" else "BOOLEAN" if column_type == "boolean" else "VARCHAR"
         types.append((column["key"], sql_type))
-    con = duckdb.connect()
+    con = duckdb_connect()
     try:
         declaration = ", ".join(f"{quote_identifier(key)} {kind}" for key, kind in types)
         con.execute(f"CREATE TABLE dataset_data ({declaration})")
@@ -285,10 +385,9 @@ def process_transform(job: dict):
             raise ValueError("Dataset Parquet asset is not ready")
         columns = [dict(column) for column in dataset["columns"]]
 
-    source = temp_path("atlas-transform-in-", ".parquet")
     target = temp_path("atlas-transform-out-", ".parquet")
     try:
-        s3.download_file(S3_BUCKET, asset["parquet_object_key"], str(source))
+        source = download_parquet(asset)
         con = duckdb.connect()
         try:
             source_sql = str(source).replace("'", "''")
@@ -412,7 +511,6 @@ def process_transform(job: dict):
         finally:
             con.close()
     finally:
-        source.unlink(missing_ok=True)
         target.unlink(missing_ok=True)
 
 
@@ -577,6 +675,7 @@ def process_one_job() -> bool:
                 "locked_at=NULL,updated_at=NOW() WHERE id=%s",
                 (Jsonb(result), job["id"]),
             )
+        ANALYTICS_JOBS.labels(job_type, "completed").inc()
         print(f"Analytics job {job['id']} ({job_type}) completed", flush=True)
     except Exception as error:
         message = str(error)[:1000] or "Unknown analytics processing error"
@@ -589,6 +688,7 @@ def process_one_job() -> bool:
                 "updated_at=NOW() WHERE id=%s",
                 (message, job["id"]),
             )
+        ANALYTICS_JOBS.labels(job_type, "failed").inc()
         print(f"Analytics job {job['id']} failed: {message}", flush=True)
     finally:
         heartbeat_stop.set()
@@ -649,6 +749,7 @@ def health():
 
 
 @app.post("/internal/aggregate", dependencies=[Depends(require_internal)])
+@query_concurrency_limited
 def aggregate(input: AggregateInput):
     dataset, version, asset = table_for_dataset(input.datasetId, input.version)
     valid_columns = {column["key"] for column in dataset["columns"]}
@@ -718,6 +819,7 @@ def aggregate(input: AggregateInput):
 
 
 @app.post("/internal/correlation", dependencies=[Depends(require_internal)])
+@query_concurrency_limited
 def correlation(input: CorrelationInput):
     dataset, version, asset = table_for_dataset(input.datasetId, input.version)
     types = {column["key"]: column["type"] for column in dataset["columns"]}
@@ -818,6 +920,7 @@ def process_one_storage_deletion() -> bool:
                 "finished_at=NOW(),error_message=NULL,updated_at=NOW() WHERE id=%s",
                 (deletion["id"],),
             )
+        STORAGE_DELETIONS.labels("completed").inc()
     except Exception as error:
         message = str(error)[:1000] or "Unknown object deletion error"
         with db() as conn:
@@ -829,26 +932,8 @@ def process_one_storage_deletion() -> bool:
                 "updated_at=NOW() WHERE id=%s",
                 (message, deletion["id"]),
             )
+        STORAGE_DELETIONS.labels("failed").inc()
         print(f"Object deletion {deletion['id']} failed: {message}", flush=True)
     return True
 
 
-def worker_loop():
-    print("Atlas DuckDB/Parquet worker started", flush=True)
-    while True:
-        try:
-            if not process_one_storage_deletion() and not process_one_job():
-                time.sleep(WORKER_POLL_SECONDS)
-        except Exception as error:
-            print(f"Analytics worker loop error: {error}", flush=True)
-            time.sleep(max(WORKER_POLL_SECONDS, 3))
-
-
-@app.on_event("startup")
-def start_worker():
-    thread = threading.Thread(target=worker_loop, daemon=True, name="atlas-analytics-worker")
-    thread.start()
-
-
-if __name__ == "__main__":
-    uvicorn.run("engine:app", host="0.0.0.0", port=8080)
