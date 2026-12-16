@@ -9,3 +9,5 @@ tags = {
   ManagedBy   = "Terraform"
 }
 backup_prefix = "atlas-backups"
+
+alert_emails = ["platform-ops@example.com"]
