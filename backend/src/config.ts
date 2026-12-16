@@ -21,6 +21,7 @@ if (!Number.isInteger(maxAsyncDatasetRows) || maxAsyncDatasetRows < 1 || maxAsyn
 
 const engineApiKey = process.env.ENGINE_API_KEY ?? (isProduction ? '' : 'atlas-engine-local-key-change-this-000000');
 if (engineApiKey.length < 32) throw new Error('ENGINE_API_KEY must contain at least 32 characters.');
+const databaseSslRootCert = process.env.DATABASE_SSL_ROOT_CERT ?? '';
 const frontendOrigin = process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173';
 if (isProduction && !frontendOrigin.startsWith('https://')) throw new Error('FRONTEND_ORIGIN must use HTTPS in production.');
 const apiRateLimitMax = Number(process.env.API_RATE_LIMIT_MAX ?? 300);
@@ -49,6 +50,7 @@ export const config = {
   jwtSecret,
   cookieSecure,
   databaseSsl: process.env.DATABASE_SSL === 'true',
+  databaseSslRootCert,
   apiRateLimitMax,
   mfaEncryptionKey,
   oidcEnabled: oidcConfigured,
