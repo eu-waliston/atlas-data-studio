@@ -108,6 +108,7 @@ const mfaEnabled = await call("/api/v1/auth/mfa/enable", {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ code: totp(mfaSecret) }),
 });
+await new Promise((resolve) => setTimeout(resolve, 30000 - (Date.now() % 30000) + 150));
 const recoveryCode = mfaEnabled.payload.recoveryCodes?.[0];
 if (!recoveryCode || mfaEnabled.payload.recoveryCodes.length !== 8) {
   throw new Error("MFA did not issue eight one-time recovery codes.");
