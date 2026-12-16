@@ -114,7 +114,7 @@ def duckdb_connect():
     connection.execute(f"SET threads={DUCKDB_THREADS}")
     connection.execute(f"SET memory_limit='{DUCKDB_MEMORY_LIMIT}'")
     connection.execute("SET preserve_insertion_order=false")
-    connection.execute("SET temp_directory='/tmp/atlas-duckdb'")
+    connection.execute("SET temp_directory='/data/duckdb-tmp'")
     return connection
 
 
