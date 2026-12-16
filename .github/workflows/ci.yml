@@ -72,6 +72,9 @@ jobs:
       ATLAS_WEB_PORT: 8080
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: docker compose -f docker-compose.prod.yml config --quiet
       - run: sh -n scripts/backup-production.sh scripts/restore-production.sh
       - run: docker compose -f docker-compose.prod.yml up -d --build
@@ -90,5 +93,16 @@ jobs:
         run: |
           docker compose -f docker-compose.prod.yml exec -T db pg_isready -U "$ATLAS_DB_USER" -d "$ATLAS_DB_NAME"
           docker compose -f docker-compose.prod.yml exec -T engine python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read()"
+      - name: Exercise ingestion, DuckDB, transforms, export and deletion
+        run: node scripts/e2e-production-smoke.mjs
+      - name: Wait for object storage cleanup outbox
+        run: |
+          for attempt in $(seq 1 30); do
+            status="$(docker compose -f docker-compose.prod.yml exec -T db psql -U "$ATLAS_DB_USER" -d "$ATLAS_DB_NAME" -tAc "SELECT status FROM object_storage_deletions ORDER BY created_at DESC LIMIT 1" | tr -d '[:space:]')"
+            if [ "$status" = "completed" ]; then exit 0; fi
+            sleep 2
+          done
+          docker compose -f docker-compose.prod.yml exec -T db psql -U "$ATLAS_DB_USER" -d "$ATLAS_DB_NAME" -c "SELECT status,attempts,error_message FROM object_storage_deletions"
+          exit 1
       - if: always()
         run: docker compose -f docker-compose.prod.yml down -v
