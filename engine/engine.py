@@ -939,15 +939,38 @@ def purge_all_object_versions(client, bucket: str, key: str):
 
 
 def assert_object_replication_completed(key: str):
-    try:
-        head = s3.head_object(Bucket=S3_BUCKET, Key=key)
-    except Exception as error:
-        raise RuntimeError(f"Could not confirm primary object replication state for {key}: {error}") from error
-    status = head.get("ReplicationStatus")
-    if status != "COMPLETED":
-        raise RuntimeError(
-            f"Object {key} is not fully replicated yet (status={status or 'unknown'}); deletion will retry."
-        )
+    key_marker = None
+    version_marker = None
+    while True:
+        arguments = {"Bucket": S3_BUCKET, "Prefix": key}
+        if key_marker:
+            arguments["KeyMarker"] = key_marker
+        if version_marker:
+            arguments["VersionIdMarker"] = version_marker
+        page = s3.list_object_versions(**arguments)
+        for version in page.get("Versions") or []:
+            if version.get("Key") != key:
+                continue
+            try:
+                head = s3.head_object(
+                    Bucket=S3_BUCKET,
+                    Key=key,
+                    VersionId=version["VersionId"],
+                )
+            except Exception as error:
+                raise RuntimeError(f"Could not confirm replication for {key} version {version.get('VersionId')}: {error}") from error
+            status = head.get("ReplicationStatus")
+            if status != "COMPLETED":
+                raise RuntimeError(
+                    f"Object {key} version {version.get('VersionId')} is not replicated yet "
+                    f"(status={status or 'unknown'}); deletion will retry."
+                )
+        if not page.get("IsTruncated"):
+            return
+        key_marker = page.get("NextKeyMarker")
+        version_marker = page.get("NextVersionIdMarker")
+        if not key_marker:
+            raise RuntimeError("S3 version listing was truncated without a continuation marker.")
 
 
 def delete_storage_object(key: str):
