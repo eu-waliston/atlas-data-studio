@@ -224,7 +224,7 @@ if (typeof download.payload !== "string" || !download.payload.includes("User 0")
 const deleted = await call("/api/v1/datasets/" + datasetId, { method: "DELETE", expectedStatus: 204 });
 if (deleted.response.status !== 204) throw new Error("Dataset deletion failed.");
 
-await waitFor("Object storage outbox cleanup", async () => {
+await waitFor("Post-deletion session", async () => {
   const response = await call("/api/v1/auth/me");
   return response.payload.user;
 }, (user) => user?.email === email);
