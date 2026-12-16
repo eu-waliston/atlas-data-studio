@@ -223,4 +223,50 @@ Estados possíveis: `queued`, `processing`, `completed` e `failed`.
 
 A ingestão maior não significa que todas as operações posteriores já sejam ilimitadas. O perfil de qualidade e as agregações usam as primeiras 50 mil linhas como amostra; transformações e exportação síncronas também ficam limitadas a 50 mil linhas para evitar consumo excessivo de memória. Exportação e transformação em streaming, object storage e DuckDB ainda são próximos incrementos.
 
-O arquivo bruto fica temporariamente em um volume Docker compartilhado entre API e worker. Esse volume é staging local, não substitui um object storage como MinIO ou S3.
+O arquivo bruto fica temporariamente em um volume Docker compartilhado entre API e worker. Esse volume é staging local, não substitui um object storage S3-compatible, como SeaweedFS ou AWS S3.
+
+
+## Camada analítica Parquet + DuckDB
+
+A evolução de processamento adiciona SeaweedFS como object storage S3-compatible e um serviço Python isolado com DuckDB. O PostgreSQL continua responsável por identidade, workspaces, permissões, versões e fila de jobs. `dataset_rows` permanece como compatibilidade e fonte de recuperação; consultas analíticas passam a usar Parquet quando o ativo da versão estiver materializado.
+
+### Serviços locais
+
+- SeaweedFS S3 API: `http://localhost:8333`
+- Bucket padrão: `atlas-data` (privado)
+- Engine interno: `http://engine:8080` na rede Docker, não publicado no host
+- PostgreSQL: `localhost:5433`
+- Frontend: `http://localhost:5174`
+
+Suba a stack com:
+
+```bash
+docker compose up --build
+```
+
+Não use `docker compose down -v` para uma atualização normal: isso remove os volumes do PostgreSQL e do object storage. As credenciais padrão são somente para desenvolvimento local; troque-as antes de qualquer ambiente compartilhado.
+
+### Pipeline de dados
+
+1. O worker de ingestão persiste as linhas como antes e enfileira a materialização da versão.
+2. O engine lê as linhas em lotes, constrói um arquivo Parquet comprimido com ZSTD e envia o Parquet e, quando disponível, o CSV bruto para o object storage.
+3. `dataset_assets` relaciona dataset/versão aos objetos e registra tamanho e SHA-256.
+4. As rotas de agregação e correlação usam DuckDB sobre Parquet quando o ativo está pronto. Datasets antigos são materializados sob demanda.
+5. Transformações grandes e exportações CSV são jobs persistidos em `analytics_jobs`. A API retorna `202`, e `GET /api/v1/jobs/:jobId` acompanha o estado. Exportações concluídas podem ser baixadas em `GET /api/v1/jobs/:jobId/download`.
+6. `POST /api/v1/benchmarks` cria uma execução sintética com 100 mil, 500 mil, 1 milhão e 2 milhões de linhas. Resultados incluem tempo, linhas/s, tamanho Parquet, grupos e pico de RSS observado.
+
+### Endpoints adicionados
+
+- `POST /api/v1/datasets/:datasetId/jobs` — `{ "type": "export", "format": "csv" }` ou `{ "type": "transform", "operations": [...] }`.
+- `GET /api/v1/jobs/:jobId` — status, erro e resultado do job.
+- `GET /api/v1/jobs/:jobId/download` — download de exportação CSV concluída.
+- `POST /api/v1/benchmarks` — `{ "workspaceId": "UUID" }`, disponível para admin/owner.
+- `GET /health` no serviço interno do engine — saúde de PostgreSQL e object storage.
+
+As operações de transformação continuam sendo `rename`, `drop`, `trim` e `fill`, com no máximo 20 operações por job. A versão anterior é mantida. A exportação é gerada em background e armazenada no bucket privado.
+
+### Migração e compatibilidade
+
+A migration `004_analytics_storage.sql` é aditiva. Nenhum volume ou tabela existente é removido. Datasets importados antes da nova camada recebem materialização sob demanda ao solicitar transformação/exportação; agregações permanecem no caminho legado até o Parquet ficar pronto. Ingestões CSV/TXT novas já enfileiram a materialização após a importação.
+
+O benchmark é sintético e mede a execução no host que roda Docker. Ele não comprova capacidade de produção nem substitui testes com dados reais e concorrência representativa. O pipeline ainda mantém a cópia JSONB no PostgreSQL; uma futura etapa deve avaliar retenção/arquivamento dessa cópia com política de backup e recuperação já validada.

@@ -145,6 +145,11 @@ datasetRouter.post('/upload', upload.single('file'), asyncRoute(async (req: Auth
       [dataset.id, JSON.stringify(columns), parsed.rows.length, req.user!.id]
     );
     await persistRows(dataset.id, 1, parsed.rows);
+    await query(
+      "INSERT INTO analytics_jobs(workspace_id,requested_by,dataset_id,job_type,status,payload) " +
+      "VALUES($1,$2,$3,'materialize','queued',$4::jsonb) ON CONFLICT DO NOTHING",
+      [workspaceId, req.user!.id, dataset.id, JSON.stringify({ version: 1 })]
+    );
   } catch (error) {
     await query('DELETE FROM datasets WHERE id=$1', [dataset.id]);
     throw error;
@@ -249,6 +254,11 @@ datasetRouter.post('/:datasetId/transform', asyncRoute(async (req: AuthRequest, 
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
   finally { client.release(); }
+  await query(
+    "INSERT INTO analytics_jobs(workspace_id,requested_by,dataset_id,job_type,status,payload) " +
+    "VALUES($1,$2,$3,'materialize','queued',$4::jsonb) ON CONFLICT DO NOTHING",
+    [dataset.workspace_id, req.user!.id, dataset.id, JSON.stringify({ version: nextVersion })]
+  );
   await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'dataset.transform', entityType: 'dataset', entityId: dataset.id, metadata: { version: nextVersion, parentVersion: previousVersion, operations: parsed.data.operations }, ip: req.ip });
   res.json({ message: 'Nova versão criada.', version: nextVersion, columns, rowCount: rows.length });
 }));
@@ -276,6 +286,11 @@ datasetRouter.post('/:datasetId/versions/:versionNumber/restore', asyncRoute(asy
   await query(
     'UPDATE datasets SET current_version=$2,columns=$3::jsonb,column_count=$4,row_count=$5,updated_at=NOW() WHERE id=$1',
     [dataset.id, versionNumber, JSON.stringify(version.rows[0].columns), version.rows[0].columns.length, version.rows[0].row_count]
+  );
+  await query(
+    "INSERT INTO analytics_jobs(workspace_id,requested_by,dataset_id,job_type,status,payload) " +
+    "VALUES($1,$2,$3,'materialize','queued',$4::jsonb) ON CONFLICT DO NOTHING",
+    [dataset.workspace_id, req.user!.id, dataset.id, JSON.stringify({ version: versionNumber })]
   );
   await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'dataset.version.restore', entityType: 'dataset', entityId: dataset.id, metadata: { version: versionNumber, previousVersion: dataset.current_version }, ip: req.ip });
   res.json({ message: `Versão ${versionNumber} restaurada.`, version: versionNumber });

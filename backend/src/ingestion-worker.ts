@@ -15,13 +15,11 @@ type IngestionJob = {
   file_path: string;
   dataset_id: string | null;
 };
-
 type NormalizedColumn = { key: string; label: string };
 
 let shuttingDown = false;
 process.once('SIGTERM', () => { shuttingDown = true; });
 process.once('SIGINT', () => { shuttingDown = true; });
-
 const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 async function claimNextJob(): Promise<IngestionJob | null> {
@@ -72,9 +70,9 @@ async function processJob(job: IngestionJob) {
   let datasetId: string | null = job.dataset_id;
   let processedRows = 0;
   let heartbeat: NodeJS.Timeout | undefined;
+  let preserveForStorageWorker = false;
 
   try {
-    // A recuperação recomeça do arquivo original para não duplicar registros.
     if (datasetId) {
       await query('DELETE FROM datasets WHERE id=$1', [datasetId]);
       datasetId = null;
@@ -99,7 +97,6 @@ async function processJob(job: IngestionJob) {
     const flushRows = async (rows: DataRow[]) => {
       if (!rows.length) return;
       if (!datasetId) throw new Error('Dataset não inicializado para persistência.');
-
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -116,7 +113,6 @@ async function processJob(job: IngestionJob) {
             values
           );
         }
-
         processedRows += rows.length;
         await client.query(
           'UPDATE ingestion_jobs SET processed_rows=$2,locked_at=NOW(),updated_at=NOW() WHERE id=$1',
@@ -135,18 +131,15 @@ async function processJob(job: IngestionJob) {
       if (initialized) return;
       if (!normalizedColumns.length) throw new Error('O CSV não possui cabeçalhos válidos.');
       if (!sampleRows.length) throw new Error('O CSV não contém registros de dados.');
-
       datasetColumns = normalizedColumns.map((column) =>
         inferColumn(column.key, column.label, sampleRows.map((row) => row[column.key]))
       );
-
       const created = await query<{ id: string }>(
         'INSERT INTO datasets(workspace_id,name,original_filename,file_type,row_count,column_count,columns,created_by) ' +
         'VALUES($1,$2,$3,$4,0,$5,$6::jsonb,$7) RETURNING id',
         [job.workspace_id, job.dataset_name, job.original_filename, 'csv', datasetColumns.length, JSON.stringify(datasetColumns), job.requested_by]
       );
       datasetId = created.rows[0].id;
-
       await query(
         'INSERT INTO dataset_versions(dataset_id,version_number,parent_version,columns,row_count,description,created_by) ' +
         'VALUES($1,1,NULL,$2::jsonb,0,$3,$4)',
@@ -154,7 +147,6 @@ async function processJob(job: IngestionJob) {
       );
       await query('UPDATE ingestion_jobs SET dataset_id=$2,updated_at=NOW() WHERE id=$1', [job.id, datasetId]);
       initialized = true;
-
       await flushRows(sampleRows.splice(0, sampleRows.length));
     };
 
@@ -179,7 +171,6 @@ async function processJob(job: IngestionJob) {
       if (totalRows > config.maxAsyncDatasetRows) {
         throw new Error('O arquivo ultrapassou o limite de ' + config.maxAsyncDatasetRows.toLocaleString('pt-BR') + ' linhas.');
       }
-
       if (!initialized) {
         sampleRows.push(row);
         if (sampleRows.length >= 1000) await initializeDataset();
@@ -212,6 +203,14 @@ async function processJob(job: IngestionJob) {
     }).catch((error) => console.error('Falha ao registrar auditoria da importação', job.id, error));
 
     await query(
+      "INSERT INTO analytics_jobs(workspace_id,requested_by,dataset_id,source_ingestion_job_id,job_type,status,file_path,payload) " +
+      "VALUES($1,$2,$3,$4,'materialize','queued',$5,'{}'::jsonb) " +
+      "ON CONFLICT DO NOTHING",
+      [job.workspace_id, job.requested_by, datasetId, job.id, job.file_path]
+    );
+    preserveForStorageWorker = true;
+
+    await query(
       'UPDATE ingestion_jobs SET status=$3,total_rows=$2,processed_rows=$2,' +
       'finished_at=NOW(),locked_at=NULL,updated_at=NOW() WHERE id=$1',
       [job.id, processedRows, 'completed']
@@ -231,7 +230,7 @@ async function processJob(job: IngestionJob) {
     console.error('Ingestion job ' + job.id + ' failed:', error);
   } finally {
     if (heartbeat) clearInterval(heartbeat);
-    await unlink(job.file_path).catch(() => undefined);
+    if (!preserveForStorageWorker) await unlink(job.file_path).catch(() => undefined);
   }
 }
 
