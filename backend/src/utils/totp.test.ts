@@ -7,6 +7,7 @@ import {
   generateTotp,
   generateTotpSecret,
   hashRecoveryCode,
+  matchTotpStep,
   verifyTotp
 } from './totp.js';
 
@@ -17,6 +18,7 @@ test('TOTP verifies the current time step and tolerates one clock step', () => {
   const now = 1_800_000_000_000;
   const code = generateTotp(secret, now);
   assert.equal(verifyTotp(secret, code, now), true);
+  assert.equal(matchTotpStep(secret, code, now, 0), Math.floor(now / 30000));
   assert.equal(verifyTotp(secret, code, now + 30_000), true);
   assert.equal(verifyTotp(secret, '000000', now, 0), false);
 });
@@ -33,4 +35,5 @@ test('recovery codes are unique and stored as irreversible hashes', () => {
   assert.equal(codes.length, 8);
   assert.equal(new Set(codes).size, 8);
   assert.notEqual(hashRecoveryCode(codes[0]), codes[0]);
+  assert.equal(codes[0].replace(/-/g, '').length, 32);
 });
