@@ -58,7 +58,7 @@ dashboardRouter.post('/', asyncRoute(async (req: AuthRequest, res) => {
 }));
 
 dashboardRouter.get('/:dashboardId', asyncRoute(async (req: AuthRequest, res) => {
-  const dashboard = await getDashboard(req.user!.id, req.params.dashboardId);
+  const dashboard = await getDashboard(req.user!.id, String(req.params.dashboardId));
   const widgets = await Promise.all((dashboard.config?.widgets ?? []).map(async (widget: any) => {
     try { return { ...widget, result: await runAggregate(req.user!.id, widget.query) }; }
     catch (error) { return { ...widget, error: error instanceof Error ? error.message : 'Falha ao carregar visualização.' }; }
@@ -67,7 +67,7 @@ dashboardRouter.get('/:dashboardId', asyncRoute(async (req: AuthRequest, res) =>
 }));
 
 dashboardRouter.put('/:dashboardId', asyncRoute(async (req: AuthRequest, res) => {
-  const existing = await getDashboard(req.user!.id, req.params.dashboardId);
+  const existing = await getDashboard(req.user!.id, String(req.params.dashboardId));
   await assertWorkspaceAccess(req.user!.id, existing.workspace_id, 'analyst');
   const parsed = z.object({ name: z.string().trim().min(2).max(180), description: z.string().max(500).default(''), widgets: z.array(widgetSchema).min(1).max(8) }).safeParse(req.body);
   if (!parsed.success) throw new HttpError(400, 'Dados do dashboard inválidos.');
@@ -85,7 +85,7 @@ dashboardRouter.put('/:dashboardId', asyncRoute(async (req: AuthRequest, res) =>
 }));
 
 dashboardRouter.delete('/:dashboardId', asyncRoute(async (req: AuthRequest, res) => {
-  const dashboard = await getDashboard(req.user!.id, req.params.dashboardId);
+  const dashboard = await getDashboard(req.user!.id, String(req.params.dashboardId));
   await assertWorkspaceAccess(req.user!.id, dashboard.workspace_id, 'admin');
   await query('DELETE FROM dashboards WHERE id=$1', [dashboard.id]);
   await audit({ workspaceId: dashboard.workspace_id, actorId: req.user!.id, action: 'dashboard.delete', entityType: 'dashboard', entityId: dashboard.id, ip: req.ip });
