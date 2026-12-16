@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { coerceValue, inferColumn, normalizeHeader, profileRows } from './data.js';
+import { classifyInferenceValue, createInferenceCounts, inferGlobalColumn, quarantineReasons } from './inference.js';
 
 test('normalizes headers and avoids collisions', () => {
   const used = new Set<string>();
@@ -35,4 +36,32 @@ test('profiles completeness, median, quartiles and outliers', () => {
   assert.equal(profile.statistics?.min, 1);
   assert.equal(profile.statistics?.max, 100);
   assert.equal(profile.statistics?.outliers, 1);
+});
+
+test('classifies values for whole-file inference', () => {
+  assert.equal(classifyInferenceValue('2026-12-16'), 'date');
+  assert.equal(classifyInferenceValue(123.5), 'number');
+  assert.equal(classifyInferenceValue('n/a'), 'text');
+  assert.equal(classifyInferenceValue(null), null);
+});
+
+test('infers a dominant global numeric type with a strict minority threshold', () => {
+  const counts = createInferenceCounts();
+  counts.number = 999;
+  counts.text = 1;
+  const column = inferGlobalColumn('amount', 'Amount', counts, true);
+  assert.equal(column.type, 'number');
+  assert.equal(column.nullable, true);
+  assert.deepEqual(quarantineReasons({ amount: 'missing' }, [column]), [
+    'Coluna "Amount" esperava number, recebeu text.'
+  ]);
+});
+
+test('keeps truly heterogeneous columns as mixed instead of coercing them', () => {
+  const counts = createInferenceCounts();
+  counts.number = 4;
+  counts.text = 3;
+  const column = inferGlobalColumn('value', 'Value', counts, false);
+  assert.equal(column.type, 'mixed');
+  assert.deepEqual(quarantineReasons({ value: 'N/A' }, [column]), []);
 });
