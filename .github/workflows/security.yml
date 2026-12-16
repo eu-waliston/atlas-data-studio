@@ -72,3 +72,17 @@ jobs:
       - uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Format, initialize and validate S3 DR infrastructure
+        working-directory: infra/aws-storage
+        run: |
+          terraform fmt -recursive
+          terraform init -backend=false -input=false
+          terraform validate
