@@ -25,3 +25,7 @@ CREATE TABLE IF NOT EXISTS dataset_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_dataset_jobs_queue ON dataset_jobs(status,created_at) WHERE status IN ('queued','processing');
 CREATE INDEX IF NOT EXISTS idx_dataset_jobs_workspace_created ON dataset_jobs(workspace_id,created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dataset_jobs_one_active_per_dataset
+  ON dataset_jobs(dataset_id)
+  WHERE status IN ('queued','processing');

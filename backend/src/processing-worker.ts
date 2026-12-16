@@ -1,8 +1,7 @@
-import { mkdtemp, rm, unlink } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { config } from './config.js';
-import { query } from './db.js';
+import { pool, query } from './db.js';
 import { withLocalParquet, sqlIdentifier, sqlLiteral } from './duckdb.js';
 import { uploadObjectFromFile } from './storage.js';
 import { audit } from './utils/audit.js';
@@ -90,17 +89,35 @@ async function processTransform(job: Job) {
       const reader = await connection.runAndReadAll(`SELECT COUNT(*) AS row_count FROM read_parquet(${sqlLiteral(outputPath)})`);
       try { return Number(reader.getRows()[0]?.[0] ?? 0); } finally { reader.closeSync(); }
     });
-    const nextVersion = job.version_number + 1;
+    const versionNumberResult = await query<{ next_version: string }>(
+      'SELECT COALESCE(MAX(version_number),0)+1 AS next_version FROM dataset_versions WHERE dataset_id=$1',
+      [job.dataset_id]
+    );
+    const nextVersion = Number(versionNumberResult.rows[0]?.next_version ?? job.version_number + 1);
     const key = `workspaces/${job.workspace_id}/datasets/${job.dataset_id}/versions/${nextVersion}/data.parquet`;
     await uploadObjectFromFile(outputPath, key, 'application/vnd.apache.parquet');
-    await query(
-      'INSERT INTO dataset_versions(dataset_id,version_number,parent_version,columns,row_count,description,transformations,created_by,raw_object_key,storage_object_key,storage_format) ' +
-      'VALUES($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10,$11)',
-      [job.dataset_id,nextVersion,job.version_number,JSON.stringify(columns.map(({expression:_expression,...column})=>column)),rowCount,
-       'Transformação assíncrona',JSON.stringify(job.payload.operations ?? []),job.requested_by,version.raw_object_key,key,'parquet']
-    );
-    await query('UPDATE datasets SET current_version=$2,columns=$3::jsonb,column_count=$4,row_count=$5,updated_at=NOW() WHERE id=$1',
-      [job.dataset_id,nextVersion,JSON.stringify(columns.map(({expression:_expression,...column})=>column)),columns.length,rowCount]);
+    const persistedColumns = columns.map(({expression:_expression,...column})=>column);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'INSERT INTO dataset_versions(dataset_id,version_number,parent_version,columns,row_count,description,transformations,created_by,raw_object_key,storage_object_key,storage_format) ' +
+        'VALUES($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10,$11)',
+        [job.dataset_id,nextVersion,job.version_number,JSON.stringify(persistedColumns),rowCount,
+         'Transformação assíncrona',JSON.stringify(job.payload.operations ?? []),job.requested_by,version.raw_object_key,key,'parquet']
+      );
+      const updated = await client.query(
+        'UPDATE datasets SET current_version=$2,columns=$3::jsonb,column_count=$4,row_count=$5,updated_at=NOW() WHERE id=$1 AND current_version=$6',
+        [job.dataset_id,nextVersion,JSON.stringify(persistedColumns),columns.length,rowCount,job.version_number]
+      );
+      if (updated.rowCount !== 1) throw new Error('A versão atual foi alterada durante a transformação. O resultado não foi publicado.');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
     await query('UPDATE dataset_jobs SET processed_rows=$2 WHERE id=$1',[job.id,rowCount]);
     await audit({workspaceId:job.workspace_id,actorId:job.requested_by,action:'dataset.transform.completed',entityType:'dataset',entityId:job.dataset_id,metadata:{version:nextVersion,rows:rowCount}});
   } finally {

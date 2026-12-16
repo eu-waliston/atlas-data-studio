@@ -66,11 +66,19 @@ datasetJobsRouter.post('/datasets/:datasetId/jobs', asyncRoute(async (req: AuthR
   );
   if (Number(active.rows[0]?.count ?? 0) >= 10) throw new HttpError(429, 'O workspace já possui dez jobs em andamento.');
 
-  const created = await query(
-    'INSERT INTO dataset_jobs(workspace_id,dataset_id,requested_by,job_type,version_number,payload) ' +
-    'VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING id,status,job_type,version_number,created_at',
-    [dataset.workspace_id, dataset.id, req.user!.id, parsed.data.type, dataset.current_version, JSON.stringify(parsed.data)]
-  );
+  let created;
+  try {
+    created = await query(
+      'INSERT INTO dataset_jobs(workspace_id,dataset_id,requested_by,job_type,version_number,payload) ' +
+      'VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING id,status,job_type,version_number,created_at',
+      [dataset.workspace_id, dataset.id, req.user!.id, parsed.data.type, dataset.current_version, JSON.stringify(parsed.data)]
+    );
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === '23505') {
+      throw new HttpError(409, 'Este dataset já possui um job em andamento.');
+    }
+    throw error;
+  }
   const job = created.rows[0];
   await audit({
     workspaceId: dataset.workspace_id,
