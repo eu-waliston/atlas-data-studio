@@ -96,7 +96,7 @@ jobs:
         run: |
           docker run --rm --entrypoint /bin/promtool -v "$PWD/observability:/etc/prometheus:ro" prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
           docker run --rm --entrypoint /bin/promtool -v "$PWD/observability:/etc/prometheus:ro" prom/prometheus:v3.5.0 check rules /etc/prometheus/alerts.yml
-          docker run --rm -e ATLAS_ALERT_WEBHOOK_URL="$ATLAS_ALERT_WEBHOOK_URL" -e ATLAS_ALERT_WEBHOOK_TOKEN="$ATLAS_ALERT_WEBHOOK_TOKEN" -v "$PWD/observability:/obs:ro" -v "$RUNNER_TEMP:/out" alpine:3.20 sh -c 'apk add --no-cache gettext >/dev/null && envsubst "$ATLAS_ALERT_WEBHOOK_URL $ATLAS_ALERT_WEBHOOK_TOKEN" < /obs/alertmanager.yml.tmpl > /out/alertmanager.generated.yml'
+          docker run --rm -e ATLAS_ALERT_WEBHOOK_URL="$ATLAS_ALERT_WEBHOOK_URL" -e ATLAS_ALERT_WEBHOOK_TOKEN="$ATLAS_ALERT_WEBHOOK_TOKEN" -v "$PWD/observability:/obs:ro" -v "$RUNNER_TEMP:/out" alpine:3.20 sh -c 'apk add --no-cache gettext >/dev/null && envsubst < /obs/alertmanager.yml.tmpl > /out/alertmanager.generated.yml'
           docker run --rm --entrypoint /bin/amtool -v "$RUNNER_TEMP/alertmanager.generated.yml:/etc/alertmanager/alertmanager.yml:ro" prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
           python -m json.tool observability/grafana/dashboards/atlas-operations.json >/dev/null
       - run: docker compose --profile local-storage -f docker-compose.prod.yml up -d --build
