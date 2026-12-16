@@ -68,10 +68,10 @@ services:
     restart: unless-stopped
     command: ["mini", "-dir=/data"]
     environment:
-      AWS_ACCESS_KEY_ID: ${ATLAS_S3_ACCESS_KEY:?Set ATLAS_S3_ACCESS_KEY}
-      AWS_SECRET_ACCESS_KEY: ${ATLAS_S3_SECRET_KEY:?Set ATLAS_S3_SECRET_KEY}
-      S3_BUCKET: ${ATLAS_S3_BUCKET:?Set ATLAS_S3_BUCKET}
-      WEED_ADMIN_PASSWORD: ${ATLAS_STORAGE_ADMIN_PASSWORD:?Set ATLAS_STORAGE_ADMIN_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${ATLAS_S3_ACCESS_KEY:-atlas-local-s3-access}
+      AWS_SECRET_ACCESS_KEY: ${ATLAS_S3_SECRET_KEY:-atlas-local-s3-secret-change-me}
+      S3_BUCKET: ${ATLAS_S3_BUCKET:-atlas-data}
+      WEED_ADMIN_PASSWORD: ${ATLAS_STORAGE_ADMIN_PASSWORD:-atlas-local-admin-change-me}
     volumes:
       - atlas_object_data:/data
     networks: [backend]
