@@ -30,7 +30,7 @@
 
 ## Validação
 
-O CI cobre build/typecheck, testes unitários TypeScript/Python, sintaxe dos Compose files e um smoke test de inicialização do perfil de produção com verificação de readiness da API, PostgreSQL e engine. Isso não substitui teste de carga, restauração cronometrada nem homologação operacional.
+O CI cobre build/typecheck, testes unitários TypeScript/Python, sintaxe dos Compose files e um teste E2E do perfil de produção que registra usuário, importa CSV, consulta via DuckDB, transforma, exporta e solicita exclusão do dataset. Isso não substitui teste de carga, cenários de falha nem restauração cronometrada em homologação.
 
 ## Estado para produção
 
