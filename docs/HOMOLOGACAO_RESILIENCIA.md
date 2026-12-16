@@ -11,7 +11,7 @@ Este runbook deve ser executado em homologação isolada, com dados sintéticos 
 | Aplicação completa | RTO ≤ 4 h | imagem imutável, secrets, restore DB, DR bucket, DNS/ingress e smoke E2E |
 | Uploads pendentes | RPO ≤ 15 min | snapshot do volume de staging no backup criptografado |
 
-O Compose de referência usa PostgreSQL single-node. Para garantir RPO de 15 minutos, configure backup contínuo/WAL archiving ou PostgreSQL gerenciado com PITR; o script de dump sozinho não entrega esse RPO.
+O perfil de produção espera PostgreSQL gerenciado externo; o container Postgres incluído só roda com `--profile local-db` para homologação. Para garantir RPO de 15 minutos, configure backup contínuo/WAL archiving ou PostgreSQL gerenciado com PITR; o script de dump sozinho não entrega esse RPO.
 
 ## TLS e exposição
 
