@@ -1,0 +1,61 @@
+{
+  "id": null,
+  "uid": "atlas-operations",
+  "title": "Atlas Data Studio Operations",
+  "tags": ["atlas", "operations"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "API availability",
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 0},
+      "targets": [{"expr": "up{job=\"atlas-api\"}", "refId": "A"}]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Analytics engine availability",
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 0},
+      "targets": [{"expr": "up{job=\"atlas-engine\"}", "refId": "A"}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "API requests per second",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [{"expr": "sum by (status) (rate(atlas_api_http_requests_total[5m]))", "legendFormat": "{{status}}", "refId": "A"}]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "API p95 latency",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le) (rate(atlas_api_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95", "refId": "A"}]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Queued jobs",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [{"expr": "sum by (pipeline, job_type) (atlas_api_jobs{status=\"queued\"})", "legendFormat": "{{pipeline}} / {{job_type}}", "refId": "A"}]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Parquet cache bytes",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 13},
+      "targets": [{"expr": "atlas_engine_parquet_cache_bytes", "legendFormat": "cache bytes", "refId": "A"}]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Analytics job failures",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "targets": [{"expr": "sum by (job_type) (rate(atlas_engine_jobs_total{result=\"failed\"}[10m]))", "legendFormat": "{{job_type}}", "refId": "A"}]
+    }
+  ]
+}
