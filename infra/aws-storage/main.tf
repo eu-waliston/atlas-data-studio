@@ -150,8 +150,10 @@ resource "aws_s3_bucket_replication_configuration" "primary" {
     destination {
       bucket        = aws_s3_bucket.dr.arn
       storage_class = "STANDARD"
-      account       = data.aws_caller_identity.current.account_id
-      access_control_translation { owner = "Destination" }
+      metrics {
+        status = "Enabled"
+        event_threshold { minutes = 15 }
+      }
     }
   }
 }
