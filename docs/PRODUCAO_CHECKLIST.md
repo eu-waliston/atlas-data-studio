@@ -50,7 +50,7 @@ Este backup de volume é específico da configuração single-node SeaweedFS. Em
 4. **Storage lifecycle:** outbox de exclusão e scripts de backup/restore; alertas e orphan sweeper ainda requerem operação.
 5. **Analytics performance:** limites de fila e concorrência. Cache Parquet, consulta remota e workers especializados ainda pendentes.
 6. **Security & observability:** rate limit, liveness/readiness, logs estruturados; métricas/alertas, MFA/SSO, pentest e revisão externa ainda pendentes.
-7. **Integration/load tests:** CI cobre build, testes unitários e validação do Compose. Cenários E2E de ingestão/transform/export sob falha e testes de carga precisam ser executados antes do go-live.
+7. **Integration/load tests:** CI cobre build, testes unitários, readiness do Compose de produção e um fluxo E2E positivo (registro, ingestão CSV, agregação DuckDB, transformação, exportação e solicitação de exclusão). Cenários de falha, concorrência, carga e verificação de restore ainda precisam ser executados antes do go-live.
 8. **Release candidate:** homologação com dados sintéticos, backup/restore testado, TLS/WAF, política LGPD, capacity plan, RPO/RTO, runbooks e rollback aprovados.
 
 ## Critério de go-live
