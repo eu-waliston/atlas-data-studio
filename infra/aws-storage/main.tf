@@ -135,7 +135,7 @@ resource "aws_iam_role_policy" "replication" {
 data "aws_iam_policy_document" "application_storage" {
   statement {
     sid       = "BucketReadAndList"
-    actions   = ["s3:GetBucketLocation", "s3:ListBucket"]
+    actions   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads"]
     resources = [aws_s3_bucket.primary.arn]
   }
   statement {
@@ -144,7 +144,8 @@ data "aws_iam_policy_document" "application_storage" {
       "s3:GetObject",
       "s3:PutObject",
       "s3:DeleteObject",
-      "s3:AbortMultipartUpload"
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts"
     ]
     resources = ["${aws_s3_bucket.primary.arn}/*"]
   }
@@ -173,6 +174,7 @@ data "aws_iam_policy_document" "backup_writer" {
     actions = [
       "s3:PutObject",
       "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
       "s3:PutObjectTagging"
     ]
     resources = ["${aws_s3_bucket.dr.arn}/${var.backup_prefix}/*"]
