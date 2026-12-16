@@ -1,0 +1,78 @@
+groups:
+  - name: atlas-availability
+    rules:
+      - alert: AtlasApiUnavailable
+        expr: up{job="atlas-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Atlas API is unavailable"
+          description: "Prometheus cannot scrape the Atlas API metrics endpoint."
+
+      - alert: AtlasAnalyticsEngineUnavailable
+        expr: up{job="atlas-engine"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Atlas analytics engine is unavailable"
+          description: "Prometheus cannot scrape the analytics engine."
+
+      - alert: AtlasWorkerUnavailable
+        expr: up{job=~"atlas-worker-.*"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An Atlas worker is unavailable"
+          description: "A dedicated worker is down or not scrapeable."
+
+  - name: atlas-performance
+    rules:
+      - alert: AtlasApiHighP95Latency
+        expr: histogram_quantile(0.95, sum by (le) (rate(atlas_api_http_request_duration_seconds_bucket[5m]))) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Atlas API p95 latency is high"
+          description: "HTTP p95 latency has remained above 1.5 seconds for five minutes."
+
+      - alert: AtlasAnalyticsQueueBacklog
+        expr: sum(atlas_api_jobs{status="queued"}) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Atlas analytics queue backlog"
+          description: "More than 300 analytics or ingestion jobs are queued for ten minutes."
+
+      - alert: AtlasParquetCacheNearCapacity
+        expr: atlas_engine_parquet_cache_bytes > 19327352832
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Parquet cache is near configured capacity"
+          description: "Cached Parquet data is above 90% of the default 20 GiB limit."
+
+  - name: atlas-data-integrity
+    rules:
+      - alert: AtlasAnalyticsJobsFailing
+        expr: increase(atlas_engine_jobs_total{result="failed"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Atlas analytics jobs are failing"
+          description: "One or more materialization, transform, export or benchmark jobs failed."
+
+      - alert: AtlasObjectDeletionFailed
+        expr: increase(atlas_engine_storage_deletions_total{result="failed"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Atlas object-storage deletion failed"
+          description: "Review the object_storage_deletions outbox and reconcile data-retention requirements."
