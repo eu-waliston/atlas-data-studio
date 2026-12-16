@@ -251,6 +251,21 @@ services:
     networks: [backend]
     depends_on: [api, engine]
 
+  alertmanager-config:
+    image: alpine:3.20
+    profiles: ["observability"]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - apk add --no-cache gettext >/dev/null && envsubst '$ATLAS_ALERT_WEBHOOK_URL $ATLAS_ALERT_WEBHOOK_TOKEN' < /template/alertmanager.yml.tmpl > /config/alertmanager.yml
+    environment:
+      ATLAS_ALERT_WEBHOOK_URL: ${ATLAS_ALERT_WEBHOOK_URL:?Set ATLAS_ALERT_WEBHOOK_URL}
+      ATLAS_ALERT_WEBHOOK_TOKEN: ${ATLAS_ALERT_WEBHOOK_TOKEN:?Set ATLAS_ALERT_WEBHOOK_TOKEN}
+    volumes:
+      - ./observability/alertmanager.yml.tmpl:/template/alertmanager.yml.tmpl:ro
+      - atlas_alertmanager_config:/config
+    networks: [backend]
+
   alertmanager:
     image: prom/alertmanager:v0.28.1
     profiles: ["observability"]
@@ -259,9 +274,12 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
     volumes:
-      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - atlas_alertmanager_config:/etc/alertmanager:ro
       - atlas_alertmanager_data:/alertmanager
     networks: [backend]
+    depends_on:
+      alertmanager-config:
+        condition: service_completed_successfully
 
   grafana:
     image: grafana/grafana:12.1.1
@@ -287,6 +305,7 @@ volumes:
   atlas_parquet_cache:
   atlas_prometheus_data:
   atlas_alertmanager_data:
+  atlas_alertmanager_config:
   atlas_grafana_data:
 
 networks:
