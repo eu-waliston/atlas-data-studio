@@ -27,6 +27,20 @@ const apiRateLimitMax = Number(process.env.API_RATE_LIMIT_MAX ?? 300);
 if (!Number.isInteger(apiRateLimitMax) || apiRateLimitMax < 30 || apiRateLimitMax > 5000) {
   throw new Error('API_RATE_LIMIT_MAX must be between 30 and 5000.');
 }
+const mfaEncryptionKey = process.env.MFA_ENCRYPTION_KEY ?? (isProduction ? '' : '11'.repeat(32));
+if (isProduction && !/^[a-f0-9]{64}$/i.test(mfaEncryptionKey)) {
+  throw new Error('MFA_ENCRYPTION_KEY must be a 32-byte hexadecimal key in production.');
+}
+const oidcIssuer = process.env.OIDC_ISSUER ?? '';
+const oidcClientId = process.env.OIDC_CLIENT_ID ?? '';
+const oidcClientSecret = process.env.OIDC_CLIENT_SECRET ?? '';
+const oidcRedirectUri = process.env.OIDC_REDIRECT_URI ?? '';
+const oidcConfigured = Boolean(oidcIssuer && oidcClientId && oidcClientSecret && oidcRedirectUri);
+const oidcPartial = [oidcIssuer, oidcClientId, oidcClientSecret, oidcRedirectUri].some(Boolean) && !oidcConfigured;
+if (oidcPartial) throw new Error('OIDC requires OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET and OIDC_REDIRECT_URI.');
+if (isProduction && oidcConfigured && (!oidcIssuer.startsWith('https://') || !oidcRedirectUri.startsWith('https://'))) {
+  throw new Error('OIDC issuer and redirect URI must use HTTPS in production.');
+}
 
 export const config = {
   nodeEnv,
@@ -36,6 +50,12 @@ export const config = {
   cookieSecure,
   databaseSsl: process.env.DATABASE_SSL === 'true',
   apiRateLimitMax,
+  mfaEncryptionKey,
+  oidcEnabled: oidcConfigured,
+  oidcIssuer: oidcIssuer.replace(/\/$/, ''),
+  oidcClientId,
+  oidcClientSecret,
+  oidcRedirectUri,
   frontendOrigin,
   maxUploadBytes: maxUploadMb * 1024 * 1024,
   maxDatasetRows,
