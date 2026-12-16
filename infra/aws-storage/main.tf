@@ -132,6 +132,35 @@ resource "aws_iam_role_policy" "replication" {
   policy = data.aws_iam_policy_document.replication.json
 }
 
+data "aws_iam_policy_document" "backup_writer" {
+  statement {
+    sid       = "ListBackupPrefix"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.dr.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${var.backup_prefix}/*"]
+    }
+  }
+  statement {
+    sid = "WriteEncryptedBackupObjects"
+    actions = [
+      "s3:PutObject",
+      "s3:AbortMultipartUpload",
+      "s3:PutObjectTagging"
+    ]
+    resources = ["${aws_s3_bucket.dr.arn}/${var.backup_prefix}/*"]
+  }
+}
+
+resource "aws_iam_policy" "backup_writer" {
+  name        = "atlas-backup-writer"
+  description = "Least-privilege upload policy for encrypted Atlas backups in the DR bucket."
+  policy      = data.aws_iam_policy_document.backup_writer.json
+  tags        = var.tags
+}
+
 resource "aws_s3_bucket_replication_configuration" "primary" {
   depends_on = [
     aws_s3_bucket_versioning.primary,
