@@ -43,7 +43,7 @@ docker compose up --build
 
 Acesse:
 
-- Frontend: http://localhost:5173
+- Frontend: http://localhost:5174
 - API: http://localhost:4000/health
 - PostgreSQL: `localhost:5433` (usuário `atlas`, banco `atlas`)
 
@@ -200,3 +200,27 @@ O parser de planilhas é instalado a partir do tarball oficial SheetJS 0.20.3, n
 ---
 
 **Atlas Data Studio · MVP 1.0.0 · Dezembro de 2026**
+
+
+## Ingestão assíncrona de CSV
+
+Arquivos CSV/TXT agora usam uma fila persistida no PostgreSQL e um worker separado. A API grava o upload em um volume compartilhado; o worker lê o arquivo em streaming e persiste os registros em lotes, sem carregar o dataset inteiro na memória.
+
+- Limite padrão do fluxo assíncrono: 512 MB e 2 milhões de linhas.
+- Configurações: `MAX_ASYNC_UPLOAD_MB`, `MAX_ASYNC_DATASET_ROWS` e `UPLOAD_DIR`.
+- O worker recupera jobs com lease expirado e reinicia a leitura do arquivo original.
+- O frontend consulta o estado do job e mostra as linhas já processadas.
+- XLS/XLSX continuam no fluxo síncrono legado, com os limites `MAX_UPLOAD_MB` e `MAX_DATASET_ROWS`.
+
+### Endpoints de ingestão
+
+- `POST /api/v1/ingestion/jobs` — multipart com `file` (CSV/TXT), `workspaceId` e `name` opcional. Retorna HTTP 202 e o identificador do job.
+- `GET /api/v1/ingestion/jobs/:jobId` — consulta o status, contagem processada e eventual mensagem de erro. Exige acesso ao workspace.
+
+Estados possíveis: `queued`, `processing`, `completed` e `failed`.
+
+### Limites atuais do processamento analítico
+
+A ingestão maior não significa que todas as operações posteriores já sejam ilimitadas. O perfil de qualidade e as agregações usam as primeiras 50 mil linhas como amostra; transformações e exportação síncronas também ficam limitadas a 50 mil linhas para evitar consumo excessivo de memória. Exportação e transformação em streaming, object storage e DuckDB ainda são próximos incrementos.
+
+O arquivo bruto fica temporariamente em um volume Docker compartilhado entre API e worker. Esse volume é staging local, não substitui um object storage como MinIO ou S3.

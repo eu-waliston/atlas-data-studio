@@ -12,6 +12,7 @@ import { coerceValue, inferColumn, normalizeHeader, profileRows, type DataRow } 
 import type { AuthRequest, DatasetColumn } from '../types.js';
 
 export const datasetRouter = Router();
+const MAX_IN_MEMORY_ROWS = 50_000;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadBytes, files: 1 } });
 
 async function loadDataset(userId: string, datasetId: string) {
@@ -153,13 +154,13 @@ datasetRouter.post('/upload', upload.single('file'), asyncRoute(async (req: Auth
 }));
 
 datasetRouter.get('/:datasetId', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   const preview = await getRows(dataset.id, dataset.current_version, 15);
   res.json({ dataset, preview });
 }));
 
 datasetRouter.get('/:datasetId/rows', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   const page = Math.max(1, Number(req.query.page ?? 1));
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 25)));
   const offset = (page - 1) * pageSize;
@@ -171,14 +172,15 @@ datasetRouter.get('/:datasetId/rows', asyncRoute(async (req: AuthRequest, res) =
 }));
 
 datasetRouter.get('/:datasetId/profile', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
-  const rows = await getRows(dataset.id, dataset.current_version);
-  res.json({ profile: profileRows(rows, dataset.columns as DatasetColumn[]), sampleSize: rows.length, rowCount: dataset.row_count });
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
+  const rows = await getRows(dataset.id, dataset.current_version, MAX_IN_MEMORY_ROWS);
+  res.json({ profile: profileRows(rows, dataset.columns as DatasetColumn[]), sampleSize: rows.length, rowCount: dataset.row_count, sampled: rows.length < Number(dataset.row_count) });
 }));
 
 datasetRouter.post('/:datasetId/transform', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'analyst');
+  if (Number(dataset.row_count) > MAX_IN_MEMORY_ROWS) throw new HttpError(413, 'Transformações em memória estão limitadas a 50 mil linhas. Aplique transformações assíncronas em uma próxima versão.');
   const operationSchema = z.discriminatedUnion('type', [
     z.object({ type: z.literal('rename'), from: z.string().min(1), to: z.string().min(1).max(80) }),
     z.object({ type: z.literal('drop'), column: z.string().min(1) }),
@@ -252,7 +254,7 @@ datasetRouter.post('/:datasetId/transform', asyncRoute(async (req: AuthRequest, 
 }));
 
 datasetRouter.get('/:datasetId/versions', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   const result = await query(
     `SELECT version_number,parent_version,row_count,description,transformations,created_at,created_by
      FROM dataset_versions WHERE dataset_id=$1 ORDER BY version_number DESC`,
@@ -262,9 +264,9 @@ datasetRouter.get('/:datasetId/versions', asyncRoute(async (req: AuthRequest, re
 }));
 
 datasetRouter.post('/:datasetId/versions/:versionNumber/restore', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'analyst');
-  const versionNumber = Number(req.params.versionNumber);
+  const versionNumber = Number(String(req.params.versionNumber));
   if (!Number.isInteger(versionNumber) || versionNumber < 1) throw new HttpError(400, 'Versão inválida.');
   const version = await query<{ columns: DatasetColumn[]; row_count: number }>(
     'SELECT columns,row_count FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
@@ -280,7 +282,8 @@ datasetRouter.post('/:datasetId/versions/:versionNumber/restore', asyncRoute(asy
 }));
 
 datasetRouter.get('/:datasetId/export.csv', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
+  if (Number(dataset.row_count) > MAX_IN_MEMORY_ROWS) throw new HttpError(413, 'A exportação síncrona está limitada a 50 mil linhas. Exportação em streaming será adicionada em uma próxima etapa.');
   const rows = await getRows(dataset.id, dataset.current_version);
   const columns = dataset.columns as DatasetColumn[];
   const quote = (value: unknown) => {
@@ -296,7 +299,7 @@ datasetRouter.get('/:datasetId/export.csv', asyncRoute(async (req: AuthRequest, 
 }));
 
 datasetRouter.delete('/:datasetId', asyncRoute(async (req: AuthRequest, res) => {
-  const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'admin');
   await query('DELETE FROM datasets WHERE id=$1', [dataset.id]);
   await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'dataset.delete', entityType: 'dataset', entityId: dataset.id, ip: req.ip });

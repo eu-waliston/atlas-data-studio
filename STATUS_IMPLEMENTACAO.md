@@ -2,51 +2,57 @@
 
 ## Entrega atual
 
-Esta versão entrega um MVP de analytics tabular com fluxo operacional de ponta a ponta. Não deve ser tratada como uma plataforma enterprise pronta para produção nem como implementação de todos os módulos avançados da proposta conceitual.
+MVP funcional de analytics tabular, com autenticação, workspaces, governança básica, dashboards e ingestão CSV assíncrona. Ainda não é uma plataforma enterprise pronta para produção.
 
 ## Implementado
 
 - Cadastro, login e logout com sessão em cookie HTTP-only.
-- Criação inicial de organização/workspace e gerenciamento de membros com papéis owner, admin, analyst e viewer.
-- API REST versionada e validação de payloads.
-- Importação de CSV, XLS e XLSX com limites configuráveis.
+- Organizações/workspaces e membros com papéis owner, admin, analyst e viewer.
+- API REST versionada, validação de payloads e autorização por workspace.
+- Importação CSV/TXT por fila persistida no PostgreSQL e worker separado.
+- Parser CSV em streaming, staging em disco compartilhado e gravação de linhas em lotes.
+- Acompanhamento de jobs com estados queued, processing, completed e failed.
+- Recuperação de jobs com lease expirado e remoção do arquivo temporário ao concluir/falhar.
+- Limite configurável do fluxo CSV/TXT (padrão: 512 MB e 2 milhões de linhas).
+- Importação XLS/XLSX pelo fluxo síncrono legado.
 - Catálogo, prévia paginada, perfil de qualidade e estatísticas descritivas.
-- Transformações básicas: renomear, remover, aparar espaços e preencher nulos.
-- Versionamento imutável de datasets e restauração de versões anteriores.
+- Perfil de qualidade e análises limitados a uma amostra de até 50 mil linhas.
+- Transformações básicas e versionamento imutável para datasets de até 50 mil linhas.
 - Consultas agregadas controladas, filtros e correlação de Pearson.
 - Dashboards persistidos com gráficos e atualização das consultas ao abrir.
-- Exportação CSV com mitigação básica de formula injection.
+- Exportação CSV para datasets de até 50 mil linhas.
 - Auditoria de operações relevantes e visão geral do workspace.
 - Frontend responsivo com navegação por módulos.
-- Docker Compose para ambiente local com PostgreSQL.
+- Docker Compose com PostgreSQL, API, worker e frontend.
+- Workflow de CI para build/typecheck e testes do backend/frontend.
 
 ## Ainda não implementado
 
-- Conectores a bancos externos, APIs e provedores de armazenamento.
-- Ingestão incremental/agendada com workers e fila durável.
-- Object storage/lakehouse e processamento distribuído.
+- MinIO/S3 ou outro object storage para arquivos brutos.
+- DuckDB/Parquet ou warehouse para armazenamento e consultas analíticas em escala.
+- Transformações, perfilamento completo e exportação em streaming.
+- Conectores a bancos externos, APIs e sincronização incremental/agendada.
 - SQL arbitrário read-only isolado e notebooks efêmeros.
-- Camada semântica completa de métricas, catálogo corporativo e linhagem ponta a ponta.
+- Camada semântica completa, catálogo corporativo e linhagem ponta a ponta.
 - Alertas, relatórios agendados e envio por e-mail.
-- Treinamento e registro de modelos ML, inferência e monitoramento de drift.
+- Treinamento/registro de modelos ML, inferência e monitoramento de drift.
 - Assistente generativo com consultas rastreáveis.
-- SSO, MFA, gestão completa de consentimento/retensão e fluxos LGPD específicos.
+- SSO, MFA e fluxos LGPD específicos.
 - Testes abrangentes de integração, autorização multi-tenant e segurança ofensiva.
 
-## Verificações realizadas neste ambiente
+## Limitações conhecidas
 
-- Transpilação sintática de 28 arquivos TypeScript/TSX: sem diagnósticos de sintaxe.
-- Testes unitários das funções de normalização, coerção, inferência e perfilamento executados com Node.js: 4 testes aprovados.
-- Manifestos JSON e arquivo Compose sujeitos a validação estrutural local.
+- O volume `atlas_ingestion_files` é staging local compartilhado entre containers; não é object storage.
+- CSV/TXT assíncrono usa fila PostgreSQL com um worker por container nesta configuração.
+- A inferência de tipos é baseada nas primeiras 1.000 linhas do CSV.
+- Perfilamento, agregações e correlação usam no máximo as primeiras 50 mil linhas.
+- Transformações e exportação síncronas recusam datasets acima de 50 mil linhas.
+- XLS/XLSX seguem sendo parseados no processo da API e continuam sujeitos aos limites síncronos.
 
-## Verificações não realizadas
+## Validação
 
-Não foi possível instalar dependências do npm nem executar `npm run build` ou subir o Docker Compose neste ambiente: o acesso ao registro npm falhou por resolução DNS e o binário Docker não está disponível. Portanto, compilação integrada, migrações contra PostgreSQL e testes end-to-end ainda precisam ser executados em uma máquina com rede e Docker/Node disponíveis.
+A execução integrada depende do workflow de CI do GitHub e do ambiente Docker do desenvolvedor. Não foi possível executar build integrado, migração contra PostgreSQL real ou benchmark de milhões de linhas neste ambiente de edição; os resultados da Action devem ser consultados antes de considerar o incremento validado.
 
-## Primeiro comando após extrair
+## Próximo marco
 
-```bash
-docker compose up --build
-```
-
-Depois, abra `http://localhost:5173`, crie a primeira conta e importe `samples/vendas_demo.csv`.
+Migrar o staging local para MinIO, converter ingestões finalizadas para Parquet e executar perfilamento/consultas via DuckDB. Depois disso, implementar transformação e exportação em jobs, e realizar benchmark com datasets de 100 mil, 500 mil, 1 milhão e 2 milhões de linhas.

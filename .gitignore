@@ -7,3 +7,4 @@ dist/
 .idea/
 coverage/
 *.log
+backend/data/

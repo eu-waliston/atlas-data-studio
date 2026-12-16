@@ -1,6 +1,6 @@
 {
   "name": "atlas-data-studio-api",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "db:migrate": "tsx src/db-migrate.ts",
+    "worker:ingestion": "tsx src/ingestion-worker.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test src/utils/data.test.ts"
   },
