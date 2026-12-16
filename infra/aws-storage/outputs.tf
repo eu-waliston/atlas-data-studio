@@ -29,3 +29,8 @@ output "backup_writer_policy_arn" {
 output "backup_prefix" {
   value = var.backup_prefix
 }
+
+output "application_storage_policy_arn" {
+  value       = aws_iam_policy.application_storage.arn
+  description = "Attach this policy to the Atlas API and analytics worker task role."
+}
