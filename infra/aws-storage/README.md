@@ -1,6 +1,6 @@
 # AWS S3 with cross-region replication
 
-This module provisions two private S3 buckets, enables versioning and AES-256 server-side encryption on both, and configures cross-region replication plus S3 Replication Time Control (15-minute objective).
+This module provisions two private S3 buckets, enables versioning and AES-256 server-side encryption on both, and configures bidirectional cross-region replication plus S3 Replication Time Control (15-minute objective).
 
 ## Apply
 
@@ -14,14 +14,14 @@ This module provisions two private S3 buckets, enables versioning and AES-256 se
 ## Important replication semantics
 
 - Versioning is required on both buckets.
-- Replication applies to new object versions after the rule is enabled. For existing objects, run S3 Batch Replication before expecting the erase worker to confirm they are replicated.
+- Replication applies in both directions to new object versions after the rules are enabled. For existing objects, run S3 Batch Replication before expecting the erase worker to confirm they are replicated.
 - Replication is asynchronous. S3 RTC reports the 15-minute replication objective; it does not create a synchronous write quorum or zero-RPO guarantee.
-- A regional outage requires switching the app's bucket/region configuration to the DR bucket and validating reads/writes. Practise this runbook.
+- A regional outage requires switching the app's active bucket/region and DR bucket/region settings, secrets and IAM role to the DR outputs. Bidirectional CRR lets writes made in DR flow back to primary when it recovers. Practise the runbook and reconcile any objects that existed before the reverse rule was enabled.
 - This module does not configure PostgreSQL replication/PITR, DNS, WAF, secrets, backup encryption keys, or application failover automation.
 
-## Cost and deletion considerations
+## Monitoring, cost and deletion considerations
 
-S3 RTC/CRR incur additional charges for replicated storage, requests and inter-region transfer. Versioning retains non-current versions until explicitly purged or lifecycle-expired; estimate cost and set retention with data owners before applying. The outbox waits until all primary object versions report `ReplicationStatus=COMPLETED`, then removes versions and delete markers from both buckets. Pending/failed replication keeps the deletion pending and eventually visible as failed; it does not claim erasure is complete.
+S3 RTC/CRR incur additional charges for replicated storage, requests, CloudWatch replication metrics and inter-region transfer. Terraform creates regional CloudWatch alarms for replication latency and failed operations; optional `alert_emails` recipients receive SNS notifications after confirming each regional subscription. Versioning retains non-current versions until explicitly purged or lifecycle-expired; estimate cost and set retention with data owners before applying. The outbox waits until all primary object versions report `ReplicationStatus=COMPLETED`, then removes versions and delete markers from both buckets. Pending/failed replication keeps the deletion pending and eventually visible as failed; it does not claim erasure is complete.
 
 The application policy grants list/read/write/delete and version-purge permissions on the primary and DR buckets. The backup writer policy is limited to the backup prefix on the DR bucket. Review the Terraform plan and IAM policy output before attaching either role.
 
