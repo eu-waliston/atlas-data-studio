@@ -1,27 +1,55 @@
 #!/usr/bin/env sh
 set -eu
 
-BACKUP_DIR=${1:?Usage: scripts/restore-production.sh <backup-directory>}
+BACKUP_ID=${1:?Usage: scripts/restore-production.sh <backup-id>}
 COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.prod.yml}
 PROJECT=${COMPOSE_PROJECT_NAME:-atlas-data-studio}
-[ -f "$BACKUP_DIR/database.dump" ] && [ -f "$BACKUP_DIR/object-storage.tar.gz" ] && [ -f "$BACKUP_DIR/staging-files.tar.gz" ] || {
-  echo "Backup must contain database.dump, object-storage.tar.gz and staging-files.tar.gz" >&2
-  exit 1
-}
-(cd "$BACKUP_DIR" && sha256sum -c SHA256SUMS)
+BACKUP_S3_BUCKET=${ATLAS_BACKUP_S3_BUCKET:?Set ATLAS_BACKUP_S3_BUCKET}
+BACKUP_S3_PREFIX=${ATLAS_BACKUP_S3_PREFIX:-atlas}
+AGE_IDENTITY=${ATLAS_BACKUP_AGE_IDENTITY_FILE:?Set ATLAS_BACKUP_AGE_IDENTITY_FILE}
+REGION=${ATLAS_BACKUP_REGION:-${ATLAS_S3_REGION:-sa-east-1}}
+RESTORE_DIR=${RESTORE_DIR:-./restore/$BACKUP_ID}
+S3_URI="s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/$BACKUP_ID"
 
-echo "This operation OVERWRITES production database and object-storage contents."
-docker compose -f "$COMPOSE_FILE" stop api worker engine web object-storage
-docker compose -f "$COMPOSE_FILE" exec -T db sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$BACKUP_DIR/database.dump"
+command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 1; }
+command -v age >/dev/null 2>&1 || { echo "age is required" >&2; exit 1; }
+command -v aws >/dev/null 2>&1 || { echo "AWS CLI v2 is required" >&2; exit 1; }
+[ -f "$AGE_IDENTITY" ] || { echo "age identity file not found" >&2; exit 1; }
 
-volume="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_object_data" --filter "label=com.docker.compose.project=$PROJECT" | head -n 1)"
-[ -n "$volume" ] || { echo "SeaweedFS data volume not found for project $PROJECT" >&2; exit 1; }
-docker run --rm -v "$volume:/data" -v "$BACKUP_DIR:/backup:ro" alpine:3.20 \
-  sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf /backup/object-storage.tar.gz -C /data'
+mkdir -p "$RESTORE_DIR"
+chmod 700 "$RESTORE_DIR"
+AWS_ARGS="--region $REGION"
+if [ -n "${ATLAS_BACKUP_S3_ENDPOINT:-}" ]; then
+  AWS_ARGS="$AWS_ARGS --endpoint-url $ATLAS_BACKUP_S3_ENDPOINT"
+fi
 
-staging_volume="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_ingestion_files" --filter "label=com.docker.compose.project=$PROJECT" | head -n 1)"
-[ -n "$staging_volume" ] || { echo "Ingestion staging volume not found for project $PROJECT" >&2; exit 1; }
-docker run --rm -v "$staging_volume:/data" -v "$BACKUP_DIR:/backup:ro" alpine:3.20 \
+aws s3 cp "$S3_URI/database.dump.age" "$RESTORE_DIR/database.dump.age" --only-show-errors $AWS_ARGS
+aws s3 cp "$S3_URI/staging-files.tar.gz.age" "$RESTORE_DIR/staging-files.tar.gz.age" --only-show-errors $AWS_ARGS
+aws s3 cp "$S3_URI/manifest.txt" "$RESTORE_DIR/manifest.txt" --only-show-errors $AWS_ARGS
+aws s3 cp "$S3_URI/SHA256SUMS" "$RESTORE_DIR/SHA256SUMS" --only-show-errors $AWS_ARGS
+(
+  cd "$RESTORE_DIR"
+  sha256sum -c SHA256SUMS
+)
+age -d -i "$AGE_IDENTITY" -o "$RESTORE_DIR/database.dump" "$RESTORE_DIR/database.dump.age"
+age -d -i "$AGE_IDENTITY" -o "$RESTORE_DIR/staging-files.tar.gz" "$RESTORE_DIR/staging-files.tar.gz.age"
+
+echo "DANGER: this replaces the current Atlas database and pending-ingestion staging volume."
+echo "Verify the BACKUP_ID, account, database target and change approval before continuing."
+if [ "${CONFIRM_PRODUCTION_RESTORE:-}" != "RESTORE-$BACKUP_ID" ]; then
+  echo "Set CONFIRM_PRODUCTION_RESTORE=RESTORE-$BACKUP_ID after change approval." >&2
+  exit 2
+fi
+
+docker compose -f "$COMPOSE_FILE" stop api worker-ingestion worker-materialize worker-transform worker-export worker-maintenance engine web
+docker compose -f "$COMPOSE_FILE" exec -T db sh -c 'pg_restore --clean --if-exists --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$RESTORE_DIR/database.dump"
+
+STAGING_VOLUME="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_ingestion_files" --filter "label=com.docker.compose.project=$PROJECT" | head -n 1)"
+[ -n "$STAGING_VOLUME" ] || { echo "Ingestion staging volume not found for project $PROJECT" >&2; exit 1; }
+docker run --rm -v "$STAGING_VOLUME:/data" -v "$RESTORE_DIR:/backup:ro" alpine:3.20 \
   sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf /backup/staging-files.tar.gz -C /data'
-docker compose -f "$COMPOSE_FILE" start object-storage engine api worker web
-echo "Restore completed. Verify readiness before reopening traffic."
+
+# If the primary S3 region is unavailable, set ATLAS_S3_BUCKET/REGION/ENDPOINT
+# to the Terraform DR bucket before starting the application.
+docker compose -f "$COMPOSE_FILE" up -d
+echo "Restore applied. Run the homologation validation checklist before reopening traffic."
