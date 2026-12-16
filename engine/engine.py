@@ -806,10 +806,12 @@ def process_one_storage_deletion() -> bool:
         for start in range(0, len(keys), 1000):
             batch = keys[start:start + 1000]
             if batch:
-                s3.delete_objects(
+                response = s3.delete_objects(
                     Bucket=S3_BUCKET,
                     Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True},
                 )
+                if response.get("Errors"):
+                    raise RuntimeError("Object storage returned deletion errors: " + json.dumps(response["Errors"][:5]))
         with db() as conn:
             conn.execute(
                 "UPDATE object_storage_deletions SET status='completed',locked_at=NULL,"
