@@ -12,7 +12,7 @@ import type { AuthRequest } from '../types.js';
 import { audit } from '../utils/audit.js';
 import {
   createRecoveryCodes, decryptTotpSecret, encryptTotpSecret, generateTotpSecret,
-  hashRecoveryCode, verifyTotp
+  hashRecoveryCode, matchTotpStep
 } from '../utils/totp.js';
 
 export const authRouter = Router();
@@ -22,7 +22,7 @@ const registerSchema = z.object({
   password: z.string().min(10).max(128)
 });
 const loginSchema = z.object({ email: z.string().trim().email(), password: z.string().min(1).max(128) });
-const codeSchema = z.object({ code: z.string().trim().min(6).max(32) });
+const codeSchema = z.object({ code: z.string().trim().min(6).max(40) });
 
 type AuthUser = { id: string; email: string; full_name: string };
 type OidcDiscovery = {
@@ -59,16 +59,40 @@ function setMfaChallenge(res: any, userId: string) {
 async function verifyAndConsumeMfaCode(user: { id: string; mfa_secret_encrypted: string | null }, code: string) {
   if (!user.mfa_secret_encrypted) return false;
   const secret = decryptTotpSecret(user.mfa_secret_encrypted, config.mfaEncryptionKey);
-  if (verifyTotp(secret, code)) return true;
-
+  const matchedStep = matchTotpStep(secret, code);
   const candidateHash = hashRecoveryCode(code);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const current = await client.query<{ mfa_recovery_code_hashes: string[] }>(
-      'SELECT mfa_recovery_code_hashes FROM users WHERE id=$1 FOR UPDATE', [user.id]
+    const current = await client.query<{
+      mfa_last_totp_step: string | number | null;
+      mfa_recovery_code_hashes: string[];
+    }>(
+      'SELECT mfa_last_totp_step,mfa_recovery_code_hashes FROM users WHERE id=$1 FOR UPDATE',
+      [user.id]
     );
-    const hashes = current.rows[0]?.mfa_recovery_code_hashes ?? [];
+    const account = current.rows[0];
+    if (!account) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+
+    if (matchedStep !== null) {
+      const lastUsedStep = account.mfa_last_totp_step === null ? -1 : Number(account.mfa_last_totp_step);
+      if (matchedStep <= lastUsedStep) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      await client.query('UPDATE users SET mfa_last_totp_step=$2 WHERE id=$1', [user.id, matchedStep]);
+      await client.query(
+        "INSERT INTO security_audit_events(user_id,event_type,metadata) VALUES($1,'mfa.totp.used',$2::jsonb)",
+        [user.id, JSON.stringify({ timeStep: matchedStep })]
+      );
+      await client.query('COMMIT');
+      return true;
+    }
+
+    const hashes = account.mfa_recovery_code_hashes ?? [];
     const index = hashes.findIndex((hash) => {
       const a = Buffer.from(String(hash));
       const b = Buffer.from(candidateHash);
@@ -389,11 +413,12 @@ authRouter.post('/mfa/enable', authenticate, asyncRoute(async (req: AuthRequest,
   const account = current.rows[0];
   if (!account?.mfa_secret_encrypted || account.mfa_enabled) throw new HttpError(409, 'Inicie a configuração MFA antes de ativá-la.');
   const secret = decryptTotpSecret(account.mfa_secret_encrypted, config.mfaEncryptionKey);
-  if (!verifyTotp(secret, parsed.data.code)) throw new HttpError(400, 'Código MFA incorreto.');
+  const matchedStep = matchTotpStep(secret, parsed.data.code);
+  if (matchedStep === null) throw new HttpError(400, 'Código MFA incorreto.');
   const recoveryCodes = createRecoveryCodes();
   await query(
-    'UPDATE users SET mfa_enabled=TRUE,mfa_recovery_code_hashes=$2::jsonb WHERE id=$1',
-    [req.user!.id, JSON.stringify(recoveryCodes.map(hashRecoveryCode))]
+    'UPDATE users SET mfa_enabled=TRUE,mfa_last_totp_step=$2,mfa_recovery_code_hashes=$3::jsonb WHERE id=$1',
+    [req.user!.id, matchedStep, JSON.stringify(recoveryCodes.map(hashRecoveryCode))]
   );
   await query(
     "INSERT INTO security_audit_events(user_id,event_type,ip_address) VALUES($1,'mfa.enabled',$2)",
@@ -414,7 +439,7 @@ authRouter.post('/mfa/disable', authenticate, asyncRoute(async (req: AuthRequest
     throw new HttpError(401, 'Código MFA inválido.', 'INVALID_MFA_CODE');
   }
   await query(
-    'UPDATE users SET mfa_enabled=FALSE,mfa_secret_encrypted=NULL,mfa_recovery_code_hashes=$2::jsonb WHERE id=$1',
+    'UPDATE users SET mfa_enabled=FALSE,mfa_secret_encrypted=NULL,mfa_last_totp_step=NULL,mfa_recovery_code_hashes=$2::jsonb WHERE id=$1',
     [req.user!.id, '[]']
   );
   await query(
