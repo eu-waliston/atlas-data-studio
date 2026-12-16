@@ -19,7 +19,7 @@ mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
 restart_services() {
-  docker compose -f "$COMPOSE_FILE" start api worker-ingestion worker-materialize worker-transform worker-export worker-maintenance engine web >/dev/null 2>&1 || true
+  docker compose -f "$COMPOSE_FILE" start api worker-ingestion worker-materialize worker-transform worker-export worker-benchmark worker-maintenance engine web >/dev/null 2>&1 || true
 }
 trap restart_services EXIT INT TERM
 
