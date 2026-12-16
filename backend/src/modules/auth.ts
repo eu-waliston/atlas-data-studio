@@ -140,7 +140,8 @@ function verifySignedOidcState(value: string) {
 async function getOidcDiscovery(): Promise<OidcDiscovery> {
   if (!config.oidcEnabled) throw new HttpError(404, 'SSO OIDC não está configurado.');
   if (oidcDiscoveryCache) return oidcDiscoveryCache;
-  const response = await fetch(config.oidcIssuer + '/.well-known/openid-configuration', { signal: AbortSignal.timeout(8000) });
+  const discoveryUrl = config.oidcIssuer.replace(/\/+$/, '') + '/.well-known/openid-configuration';
+  const response = await fetch(discoveryUrl, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error('Não foi possível descobrir o provedor OIDC.');
   const discovery = await response.json() as OidcDiscovery;
   if (
