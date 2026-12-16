@@ -6,6 +6,7 @@ import { assertWorkspaceAccess } from '../middleware/auth.js';
 import { audit } from '../utils/audit.js';
 import type { AuthRequest, DatasetColumn } from '../types.js';
 import type { DataRow } from '../utils/data.js';
+import { runParquetQuery, sqlIdentifier } from '../duckdb.js';
 
 export const analyticsRouter = Router();
 
@@ -39,6 +40,41 @@ function matches(row: DataRow, filter: z.infer<typeof filterSchema>) {
   return a <= b;
 }
 
+async function runParquetAggregate(objectKey: string, input: z.infer<typeof aggregateSchema>, columns: DatasetColumn[], dataset: { id: string; name: string }) {
+  const filters = input.filters.map((filter) => {
+    const column = sqlIdentifier(filter.column);
+    const value = String(filter.value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "''");
+    if (filter.operator === 'isEmpty') return `(${column} IS NULL OR CAST(${column} AS VARCHAR)='')`;
+    if (filter.operator === 'notEmpty') return `(${column} IS NOT NULL AND CAST(${column} AS VARCHAR)<>'')`;
+    if (filter.operator === 'contains') return `contains(lower(CAST(${column} AS VARCHAR)),lower('${value}'))`;
+    if (filter.operator === 'eq' || filter.operator === 'neq') return `CAST(${column} AS VARCHAR) ${filter.operator === 'eq' ? '=' : '<>'} '${value}'`;
+    const numeric = Number(filter.value);
+    if (!Number.isFinite(numeric)) throw new HttpError(400, 'Filtros comparativos exigem um valor numérico.');
+    const operator = ({ gt: '>', gte: '>=', lt: '<', lte: '<=' } as Record<string,string>)[filter.operator];
+    return `TRY_CAST(${column} AS DOUBLE) ${operator} ${numeric}`;
+  });
+  const where = filters.length ? 'WHERE ' + filters.join(' AND ') : '';
+  const groupExpression = input.groupBy ? `COALESCE(CAST(${sqlIdentifier(input.groupBy)} AS VARCHAR),'(vazio)')` : "'Total'";
+  const metric = input.aggregation === 'count' ? 'COUNT(*)' :
+    `${input.aggregation.toUpperCase()}(TRY_CAST(${sqlIdentifier(input.measure!)} AS DOUBLE))`;
+  const groupBy = input.groupBy ? 'GROUP BY 1' : '';
+  const orderBy = input.groupBy && columns.find(column => column.key === input.groupBy)?.type === 'date'
+    ? 'label ASC' : 'value DESC';
+  const rows = await runParquetQuery<Record<string, unknown>>(objectKey, path =>
+    `SELECT label,value,records,SUM(records) OVER() AS total_records,COUNT(*) OVER() AS matched_groups FROM (
+      SELECT ${groupExpression} AS label,COALESCE(${metric},0) AS value,COUNT(*) AS records
+      FROM read_parquet(${path}) ${where} ${groupBy}
+    ) grouped ORDER BY ${orderBy} LIMIT ${input.limit}`
+  );
+  return {
+    rows: rows.map(row => ({ label: String(row.label), value: Number(row.value ?? 0), records: Number(row.records ?? 0) })),
+    totalRecords: Number(rows[0]?.total_records ?? 0),
+    matchedGroups: Number(rows[0]?.matched_groups ?? 0),
+    dataset,
+    aggregation: input.aggregation
+  };
+}
+
 export async function runAggregate(userId: string, input: z.infer<typeof aggregateSchema>) {
   const datasetResult = await query<any>('SELECT * FROM datasets WHERE id=$1', [input.datasetId]);
   const dataset = datasetResult.rows[0];
@@ -54,6 +90,12 @@ export async function runAggregate(userId: string, input: z.infer<typeof aggrega
   }
   for (const filter of input.filters) if (!validKeys.has(filter.column)) throw new HttpError(400, `Filtro usa uma coluna inexistente: ${filter.column}`);
 
+  const storageVersion = await query<{ storage_object_key: string | null }>(
+    'SELECT storage_object_key FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
+    [input.datasetId, dataset.current_version]
+  );
+  const storageKey = storageVersion.rows[0]?.storage_object_key;
+  if (storageKey) return runParquetAggregate(storageKey, input, columns, { id: dataset.id, name: dataset.name });
   const result = await query<{ data: DataRow }>(
     'SELECT data FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2 ORDER BY row_index ASC LIMIT 50000', [input.datasetId, dataset.current_version]
   );
@@ -107,6 +149,22 @@ analyticsRouter.post('/correlation', asyncRoute(async (req: AuthRequest, res) =>
     if (!columns.some((column) => column.key === key && column.type === 'number')) {
       throw new HttpError(400, `A coluna ${key} não existe ou não é numérica.`);
     }
+  }
+  const storageVersion = await query<{ storage_object_key: string | null }>(
+    'SELECT storage_object_key FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
+    [dataset.id, dataset.current_version]
+  );
+  const storageKey = storageVersion.rows[0]?.storage_object_key;
+  if (storageKey) {
+    const aliases = selected.map((a, i) => selected.map((b, j) => `corr(TRY_CAST(${sqlIdentifier(a)} AS DOUBLE),TRY_CAST(${sqlIdentifier(b)} AS DOUBLE)) AS ${sqlIdentifier('corr_' + i + '_' + j)}`).join(',')).join(',');
+    const rows = await runParquetQuery<Record<string, unknown>>(storageKey, path => `SELECT ${aliases} FROM read_parquet(${path})`);
+    const values = rows[0] ?? {};
+    const matrix = selected.map((rowKey, i) => ({ column: rowKey, values: selected.map((_columnKey, j) => {
+      const value = values['corr_' + i + '_' + j];
+      return value === null || value === undefined ? null : Number(Number(value).toFixed(4));
+    }) }));
+    await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'analysis.correlation', entityType: 'dataset', entityId: dataset.id, metadata: { columns: selected }, ip: req.ip });
+    return res.json({ dataset: { id: dataset.id, name: dataset.name }, columns: selected, matrix, sampleSize: Number(dataset.row_count), method: 'pearson' });
   }
   const result = await query<{ data: DataRow }>('SELECT data FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2 ORDER BY row_index ASC LIMIT 50000', [dataset.id, dataset.current_version]);
   const rows = result.rows.map((item) => item.data);

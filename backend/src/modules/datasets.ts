@@ -9,6 +9,7 @@ import { assertWorkspaceAccess } from '../middleware/auth.js';
 import { asyncRoute, HttpError } from '../utils/http.js';
 import { audit } from '../utils/audit.js';
 import { coerceValue, inferColumn, normalizeHeader, profileRows, type DataRow } from '../utils/data.js';
+import { readParquetRows } from '../duckdb.js';
 import type { AuthRequest, DatasetColumn } from '../types.js';
 
 export const datasetRouter = Router();
@@ -80,12 +81,19 @@ function parseUploadedFile(file: Express.Multer.File): { rows: DataRow[]; origin
   return { rows, originalHeaders: normalized.map((c) => c.label), fileType };
 }
 
-async function getRows(datasetId: string, versionNumber: number, limit?: number) {
+async function getRows(datasetId: string, versionNumber: number, limit?: number, offset = 0) {
   const result = await query<{ data: DataRow }>(
-    `SELECT data FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2 ORDER BY row_index ASC ${limit ? 'LIMIT $3' : ''}`,
-    limit ? [datasetId, versionNumber, limit] : [datasetId, versionNumber]
+    `SELECT data FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2 ORDER BY row_index ASC ${limit ? 'LIMIT $3 OFFSET $4' : ''}`,
+    limit ? [datasetId, versionNumber, limit, offset] : [datasetId, versionNumber]
   );
-  return result.rows.map((r) => r.data);
+  if (result.rows.length) return result.rows.map((r) => r.data);
+  const version = await query<{ storage_object_key: string | null }>(
+    'SELECT storage_object_key FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
+    [datasetId, versionNumber]
+  );
+  const key = version.rows[0]?.storage_object_key;
+  if (!key) return [];
+  return readParquetRows(key, limit ?? MAX_IN_MEMORY_ROWS, offset);
 }
 
 async function persistRows(datasetId: string, versionNumber: number, rows: DataRow[]) {
@@ -164,11 +172,8 @@ datasetRouter.get('/:datasetId/rows', asyncRoute(async (req: AuthRequest, res) =
   const page = Math.max(1, Number(req.query.page ?? 1));
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize ?? 25)));
   const offset = (page - 1) * pageSize;
-  const result = await query<{ data: DataRow }>(
-    'SELECT data FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2 ORDER BY row_index ASC LIMIT $3 OFFSET $4',
-    [dataset.id, dataset.current_version, pageSize, offset]
-  );
-  res.json({ rows: result.rows.map((r) => r.data), page, pageSize, total: dataset.row_count, pages: Math.ceil(dataset.row_count / pageSize) });
+  const rows = await getRows(dataset.id, dataset.current_version, pageSize, offset);
+  res.json({ rows, page, pageSize, total: dataset.row_count, pages: Math.ceil(dataset.row_count / pageSize) });
 }));
 
 datasetRouter.get('/:datasetId/profile', asyncRoute(async (req: AuthRequest, res) => {
