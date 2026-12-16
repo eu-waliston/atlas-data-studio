@@ -1,58 +1,77 @@
-# Atlas Data Studio — preparação para produção
+# Atlas Data Studio — checklist de produção e homologação
 
-Este incremento adiciona controles de aplicação e um perfil de implantação. Ele **não declara alta disponibilidade nem certifica o sistema para dados regulados**. A promoção exige homologação, backups restaurados em ambiente isolado e decisão operacional explícita.
+Este documento distingue recursos implementados no repositório de atividades que só podem ser aprovadas no ambiente de destino. Não representa certificação de alta disponibilidade, pentest ou conformidade LGPD.
 
-## 1. Perfil de produção
+## 1. Deploy e segredos
 
-- O ambiente de desenvolvimento continua em `docker-compose.yml`.
-- Use `docker-compose.prod.yml` com um arquivo `.env.production` baseado em `.env.production.example`.
-- O único serviço publicado pelo Compose é o Nginx do frontend. Coloque TLS, WAF e domínio em um proxy/ingress externo.
-- PostgreSQL e SeaweedFS ficam em uma rede Docker interna e não publicam portas no host.
-- O serviço `migrate` executa migrations antes de API e worker.
-- O backend e frontend têm imagens de runtime próprias, sem Vite/tsx em produção.
-- Segredos precisam vir de um secret manager ou do ambiente de execução; nunca versione `.env.production`.
+- Use `docker-compose.prod.yml`; o serviço SeaweedFS só inicia no perfil `local-storage` destinado a desenvolvimento/homologação.
+- Use um S3 externo com buckets primary/DR provisionados via `infra/aws-storage`.
+- Configure os segredos por secret manager, IAM Role ou ambiente protegido. Não versione `.env.production`.
+- Coloque Nginx atrás de Caddy/Ingress/WAF TLS; configure domínio, certificados, HSTS e origem HTTPS exata.
+- Use `ATLAS_DATABASE_SSL=true` quando o PostgreSQL gerenciado exigir TLS com cadeia confiável.
+- Guarde Terraform state em backend remoto criptografado e protegido.
 
-Gere valores fortes (exemplo): `openssl rand -hex 32`. Codifique caracteres especiais da senha antes de inseri-la em `ATLAS_DATABASE_URL`. Configure `ATLAS_FRONTEND_ORIGIN` com o domínio HTTPS real.
+## 2. Integridade e quarentena
 
-## 2. Integridade e versionamento
+- A ingestão CSV percorre o arquivo em duas passagens e infere tipos sobre todas as linhas válidas estruturalmente.
+- Valores incompatíveis e linhas com número de campos divergente são preservados na quarentena com a linha e registro bruto.
+- A API de quarentena exige papel analyst.
+- Validar com datasets representativos, encoding, cabeçalhos duplicados, IDs, datas, números localizados e volumes de milhões de linhas.
+- Determinar política formal de retenção e acesso à quarentena; dados nela podem conter dados pessoais/sensíveis.
 
-- Conversões DuckDB agora falham explicitamente quando um valor não cabe no tipo inferido. Não substituem valores inválidos por NULL nem convertem qualquer string não vazia em booleano verdadeiro.
-- Jobs de transformação/exportação gravam a versão de origem solicitada.
-- Transformações verificam a versão atual sob lock de linha antes de publicar uma nova versão. Duas transformações concorrentes sobre a mesma versão não sobrescrevem a linhagem uma da outra.
-- A inferência original de colunas ainda usa a amostra inicial de até 1.000 linhas. Um valor tardio incompatível agora causa falha visível da materialização, em vez de corrupção silenciosa. A inferência global em duas passagens e uma fila de quarentena são evolução pendente.
+## 3. S3, CRR, exclusão e custo
 
-## 3. Filas e ciclo de vida de objetos
+- Provisionar buckets primary/DR privados, versioning, AES256, CRR e S3 Replication Time Control.
+- Revisar custo de armazenamento duplicado, requests, transferência entre regiões, RTC, versões não atuais e backups.
+- Anexar a IAM Role da aplicação somente `application_storage_policy_arn`; backup usa `backup_writer_policy_arn` e prefixo separado.
+- Configurar região/endpoint e buckets primary/DR no secret manager.
+- Monitorar atraso de replicação e replicação falha.
+- A outbox de exclusão espera cada versão primary confirmar CRR e então remove versões/delete markers em primary e DR. Não há confirmação de exclusão enquanto persistirem versões não replicadas.
+- Para objetos preexistentes à regra CRR, executar S3 Batch Replication antes de depender da rotina de purga.
 
-- Jobs analíticos usam `next_run_at`, backoff exponencial e heartbeat de lease.
-- A fila de exclusão de objetos é uma outbox transacional. A exclusão relacional captura chaves brutas, Parquet e exports antes do cascade; o worker exclui os objetos em lotes e tenta novamente em caso de falha.
-- Há limites de jobs ativos por workspace e um benchmark ativo por workspace.
-- Falhas definitivas da outbox ficam em estado `failed` e precisam gerar alerta operacional. Não limpe essas linhas sem investigação.
+## 4. Cache, DuckDB e workers
 
-## 4. Health, segurança e observabilidade
+- Cache Parquet por checksum possui TTL e limite de tamanho; cada nó usa o volume local compartilhado entre API e workers desse nó.
+- Configurar `ATLAS_PARQUET_CACHE_MAX_BYTES`, TTL, DuckDB threads/memory e query concurrency conforme CPU/RAM/SSD disponíveis.
+- Volume de spill DuckDB precisa de limite/monitoramento de disco no host; não é armazenamento ilimitado.
+- Workers de materialização, transformação, exportação, benchmark, manutenção e ingestão são processos separados.
+- Executar benchmark com datasets reais/sintéticos de 100k, 500k, 1M e 2M linhas e registrar throughput, p95, RSS, bytes de cache, disco temporário, fila e falhas.
 
-- `/health` mede liveness da API; `/readyz` verifica PostgreSQL e engine.
-- A engine valida PostgreSQL e bucket S3 em `/health`.
-- A API registra logs JSON de requisições sem registrar query strings nem payloads.
-- A API aplica rate limit geral e um limite adicional na autenticação.
-- Configure logs centralizados, alertas para readiness/jobs failed/storage deletions failed, métricas de filas, CPU, RAM, disco e latência. Esses serviços gerenciados não são provisionados por este repositório.
+## 5. Segurança, identidade e observabilidade
 
-## 5. Backup e recuperação
+- MFA TOTP usa segredo cifrado, replay guard e códigos de recuperação one-time. Configure `MFA_ENCRYPTION_KEY` e política de backup/rotação.
+- OIDC requer issuer, client ID/secret, redirect URI HTTPS e configuração do IdP. Verificar e-mail verificado, claims, logout/revogação e MFA combinada no tenant.
+- Métricas Prometheus API/engine/workers e dashboards Grafana; Alertmanager precisa de webhook real em secret manager.
+- Manter métricas e dashboards acessíveis somente na rede de operações.
+- CI executa CodeQL, Gitleaks, Dependency Review, npm audit, pip-audit e terraform validate. HIGH/CRITICAL não mitigados bloqueiam release.
+- Contratar pentest independente com autorização, escopo, janela, evidências e reteste. `docs/SECURITY_TEST_PLAN.md` define o escopo mínimo; nenhum pentest de produção foi executado por esta branch.
 
-Faça a operação em janela de manutenção: `sh scripts/backup-production.sh` para criar dump PostgreSQL e snapshot do volume SeaweedFS com writers pausados. Guarde cópias criptografadas fora do host. Para restaurar, use `sh scripts/restore-production.sh <diretório>` em ambiente isolado primeiro.
+## 6. Testes de homologação
 
-Este backup de volume é específico da configuração single-node SeaweedFS. Em produção crítica, substitua por storage S3 compatível com redundância, versionamento/replicação e lifecycle gerenciados. Defina RPO/RTO e prove a restauração periodicamente.
+- O teste E2E executa criação de usuário, MFA, recovery code, exportação de privacidade, importação, inferência global, quarentena, agregação DuckDB, transformação, exportação e exclusão.
+- `tests/load/atlas.js`: tráfego autenticado/leituras.
+- `tests/load/analytics.js`: concorrência de agregação/correlação em dataset sintético preparado.
+- `scripts/homologation-concurrency.mjs`: duas transformações concorrentes na mesma versão; uma deve vencer, a outra falhar por conflito de versão.
+- Indisponibilizar worker, Postgres e S3 apenas em homologação e verificar retry, backoff, lease recovery, readiness e alertas.
+- Fazer failover para bucket DR e medir perda/tempo real; CRR é assíncrona e não garante RPO zero.
+- Restaurar backup num ambiente isolado, medir duração, validar metadados/datasets/exports e guardar evidências.
 
-## 6. Release checklist (oito frentes)
+## 7. Backup, RPO/RTO e rollback
 
-1. **Production hardening:** imagens separadas, segredos obrigatórios, rede privada, HTTPS no ingress e não-root.
-2. **Data integrity:** conversões estritas e falhas explícitas; inferência integral/quarentena ainda pendentes.
-3. **Job reliability:** backoff, limite de tentativas, lease heartbeat e versionamento da origem.
-4. **Storage lifecycle:** outbox de exclusão e scripts de backup/restore; alertas e orphan sweeper ainda requerem operação.
-5. **Analytics performance:** limites de fila e concorrência. Cache Parquet, consulta remota e workers especializados ainda pendentes.
-6. **Security & observability:** rate limit, liveness/readiness, logs estruturados; métricas/alertas, MFA/SSO, pentest e revisão externa ainda pendentes.
-7. **Integration/load tests:** CI cobre build, testes unitários, readiness do Compose de produção e um fluxo E2E positivo (registro, ingestão CSV, agregação DuckDB, transformação, exportação e solicitação de exclusão). Cenários de falha, concorrência, carga e verificação de restore ainda precisam ser executados antes do go-live.
-8. **Release candidate:** homologação com dados sintéticos, backup/restore testado, TLS/WAF, política LGPD, capacity plan, RPO/RTO, runbooks e rollback aprovados.
+- O backup externo usa pg_dump lógico e staging, criptografa com age e envia para o bucket DR. Mantenha a chave privada age fora do host/repositório.
+- Parquet/raw/export permanecem no S3 primary/DR por versioning/CRR, sujeitos à política de retenção.
+- O dump lógico periódico, sozinho, **não** garante RPO de 15 minutos. Para essa meta, configurar PostgreSQL PITR/WAL archiving ou serviço gerenciado.
+- Objetivos propostos para o ensaio (não SLA): RPO ≤15 min para DB/storage, RTO ≤4h para aplicação. Registrar medições reais e aprovar formalmente antes de assumir compromissos.
+- Praticar restore e rollback; usar imagem por commit SHA, plano de migração compatível e change approval. Não aplicar down-migration automaticamente.
 
-## Critério de go-live
+## 8. LGPD
 
-Não publique dados reais até: (a) testes de integração e carga passarem em homologação; (b) restore validado com tempo medido; (c) storage redundante/externo decidido; (d) segredos/TLS revisados; (e) falhas definitivas e alertas monitorados; (f) capacidade e política de retenção/LGPD aprovadas.
+- Obter aprovação do controlador/operador e encarregado/DPO para finalidade, base legal, inventário, retenção, subprocessadores, transferências e canal/SLA de titulares.
+- As rotas atuais registram solicitações e exportam metadados da conta; não resolvem automaticamente pedidos nem exportam integralmente conteúdo empresarial/datasets.
+- Definir procedimento humano para acesso, retificação, exclusão, portabilidade e oposição; cobrir primary, DR, versões, backups e logs.
+- Avaliar RIPD, plano de incidentes, minimização de dados, segregação multi-tenant e acesso privilegiado.
+- Não alegar “compliance LGPD” antes da revisão jurídica/operacional.
+
+## Critério de aprovação
+
+Só autorizar dados reais depois de CI verde, infraestrutura primary/DR aplicada, secrets/TLS/IdP configurados, pentest independente e reteste concluídos, load/failure/restore/DR exercises aprovados, RPO/RTO medidos, políticas de retenção/LGPD assinadas e rollback praticado.
