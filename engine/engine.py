@@ -378,7 +378,7 @@ def process_transform(job: dict):
                 f"Dataset version changed before transformation (requested {previous_version}, current {dataset['current_version']})."
             )
         asset = pg.execute(
-            "SELECT raw_object_key,parquet_object_key FROM dataset_assets WHERE dataset_id=%s AND version_number=%s",
+            "SELECT raw_object_key,parquet_object_key,checksum_sha256 FROM dataset_assets WHERE dataset_id=%s AND version_number=%s",
             (dataset_id, previous_version),
         ).fetchone()
         if not asset:
@@ -388,7 +388,7 @@ def process_transform(job: dict):
     target = temp_path("atlas-transform-out-", ".parquet")
     try:
         source = download_parquet(asset)
-        con = duckdb.connect()
+        con = duckdb_connect()
         try:
             source_sql = str(source).replace("'", "''")
             con.execute(f"CREATE TABLE dataset_data AS SELECT * FROM read_parquet('{source_sql}')")
@@ -536,7 +536,7 @@ def process_export(job: dict):
     source = download_parquet(asset)
     target = temp_path("atlas-export-", ".csv")
     try:
-        con = duckdb.connect()
+        con = duckdb_connect()
         try:
             source_sql = str(source).replace("'", "''")
             target_sql = str(target).replace("'", "''")
@@ -562,7 +562,6 @@ def process_export(job: dict):
         s3.upload_file(str(target), S3_BUCKET, key, ExtraArgs={"ContentType": "text/csv"})
         return {"objectKey": key, "filename": f"{dataset['name']}.csv", "rows": int(asset["row_count"]), "bytes": target.stat().st_size}
     finally:
-        source.unlink(missing_ok=True)
         target.unlink(missing_ok=True)
 
 
@@ -589,7 +588,7 @@ def process_benchmark(job: dict):
     watcher.start()
     results = []
     root = Path(tempfile.mkdtemp(prefix="atlas-benchmark-"))
-    con = duckdb.connect()
+    con = duckdb_connect()
     try:
         con.execute("PRAGMA threads=2")
         for size in sizes:
@@ -729,7 +728,7 @@ def table_for_dataset(dataset_id: str, version: int | None):
     selected_version = int(version or dataset["current_version"])
     with db() as conn:
         asset = conn.execute(
-            "SELECT parquet_object_key,row_count FROM dataset_assets WHERE dataset_id=%s AND version_number=%s",
+            "SELECT parquet_object_key,row_count,checksum_sha256 FROM dataset_assets WHERE dataset_id=%s AND version_number=%s",
             (dataset_id, selected_version),
         ).fetchone()
     if not asset:
@@ -782,7 +781,7 @@ def aggregate(input: AggregateInput):
             params.append(item.value)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     source = download_parquet(asset)
-    con = duckdb.connect()
+    con = duckdb_connect()
     try:
         source_sql = str(source).replace("'", "''")
         con.execute(f"CREATE VIEW dataset_data AS SELECT * FROM read_parquet('{source_sql}')")
@@ -815,7 +814,6 @@ def aggregate(input: AggregateInput):
         }
     finally:
         con.close()
-        source.unlink(missing_ok=True)
 
 
 @app.post("/internal/correlation", dependencies=[Depends(require_internal)])
@@ -827,7 +825,7 @@ def correlation(input: CorrelationInput):
         if types.get(key) != "number":
             raise HTTPException(status_code=400, detail=f"Column is missing or not numeric: {key}")
     source = download_parquet(asset)
-    con = duckdb.connect()
+    con = duckdb_connect()
     try:
         source_sql = str(source).replace("'", "''")
         con.execute(f"CREATE VIEW dataset_data AS SELECT * FROM read_parquet('{source_sql}')")
@@ -853,7 +851,6 @@ def correlation(input: CorrelationInput):
         }
     finally:
         con.close()
-        source.unlink(missing_ok=True)
 
 
 @app.get("/internal/jobs/{job_id}/download", dependencies=[Depends(require_internal)])
@@ -937,3 +934,6 @@ def process_one_storage_deletion() -> bool:
     return True
 
 
+
+if __name__ == "__main__":
+    uvicorn.run("engine:app", host="0.0.0.0", port=8080)
