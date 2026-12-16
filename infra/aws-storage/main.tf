@@ -135,7 +135,7 @@ resource "aws_iam_role_policy" "replication" {
 data "aws_iam_policy_document" "application_storage" {
   statement {
     sid       = "BucketReadAndList"
-    actions   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads"]
+    actions   = ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions"]
     resources = [aws_s3_bucket.primary.arn]
   }
   statement {
@@ -145,9 +145,21 @@ data "aws_iam_policy_document" "application_storage" {
       "s3:PutObject",
       "s3:DeleteObject",
       "s3:AbortMultipartUpload",
-      "s3:ListMultipartUploadParts"
+      "s3:ListMultipartUploadParts",
+      "s3:GetObjectVersion",
+      "s3:DeleteObjectVersion"
     ]
     resources = ["${aws_s3_bucket.primary.arn}/*"]
+  }
+  statement {
+    sid       = "ReadAndPurgeReplicatedVersions"
+    actions   = ["s3:ListBucketVersions"]
+    resources = [aws_s3_bucket.dr.arn]
+  }
+  statement {
+    sid       = "PurgeReplicatedObjectVersions"
+    actions   = ["s3:GetObjectVersion", "s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.dr.arn}/*"]
   }
 }
 
@@ -206,6 +218,10 @@ resource "aws_s3_bucket_replication_configuration" "primary" {
     destination {
       bucket        = aws_s3_bucket.dr.arn
       storage_class = "STANDARD"
+      replication_time {
+        status = "Enabled"
+        time { minutes = 15 }
+      }
       metrics {
         status = "Enabled"
         event_threshold { minutes = 15 }
