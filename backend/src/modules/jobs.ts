@@ -30,6 +30,13 @@ jobsRouter.post('/datasets/:datasetId/jobs', asyncRoute(async (req: AuthRequest,
   if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Configuração de job inválida.');
 
   const version = Number(dataset.current_version);
+  const queuedCount = await query<{ count: string }>(
+    "SELECT COUNT(*)::text AS count FROM analytics_jobs WHERE workspace_id=$1 AND status IN ('queued','processing')",
+    [dataset.workspace_id]
+  );
+  if (Number(queuedCount.rows[0]?.count ?? 0) >= 25) {
+    throw new HttpError(429, 'O workspace atingiu o limite de 25 jobs ativos. Aguarde a conclusão de tarefas existentes.');
+  }
   const asset = await query(
     'SELECT 1 FROM dataset_assets WHERE dataset_id=$1 AND version_number=$2',
     [dataset.id, version]
@@ -45,7 +52,7 @@ jobsRouter.post('/datasets/:datasetId/jobs', asyncRoute(async (req: AuthRequest,
   const created = await query(
     'INSERT INTO analytics_jobs(workspace_id,requested_by,dataset_id,job_type,status,payload) ' +
     'VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING id,job_type,status,created_at',
-    [dataset.workspace_id, req.user!.id, dataset.id, parsed.data.type, 'queued', JSON.stringify(parsed.data)]
+    [dataset.workspace_id, req.user!.id, dataset.id, parsed.data.type, 'queued', JSON.stringify({ ...parsed.data, sourceVersion: version })]
   );
   const job = created.rows[0];
   await audit({
@@ -106,6 +113,13 @@ jobsRouter.post('/benchmarks', asyncRoute(async (req: AuthRequest, res) => {
   const parsed = z.object({ workspaceId: z.string().uuid() }).safeParse(req.body);
   if (!parsed.success) throw new HttpError(400, 'workspaceId inválido.');
   await assertWorkspaceAccess(req.user!.id, parsed.data.workspaceId, 'admin');
+  const activeBenchmarks = await query<{ count: string }>(
+    "SELECT COUNT(*)::text AS count FROM analytics_jobs WHERE workspace_id=$1 AND job_type='benchmark' AND status IN ('queued','processing')",
+    [parsed.data.workspaceId]
+  );
+  if (Number(activeBenchmarks.rows[0]?.count ?? 0) >= 1) {
+    throw new HttpError(429, 'Já existe um benchmark ativo neste workspace.');
+  }
   const created = await query(
     "INSERT INTO analytics_jobs(workspace_id,requested_by,job_type,status,payload) " +
     "VALUES($1,$2,'benchmark','queued',$3::jsonb) RETURNING id,job_type,status,created_at",
