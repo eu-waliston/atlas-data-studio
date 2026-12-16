@@ -8,7 +8,8 @@ const migrations = [
   '001_initial.sql',
   '002_dataset_versions.sql',
   '003_ingestion_jobs.sql',
-  '004_analytics_storage.sql'
+  '004_analytics_storage.sql',
+  '005_production_reliability.sql'
 ];
 
 try {
