@@ -1,37 +1,44 @@
 # Status da implementação — Atlas Data Studio
 
-## Implementado na main
+## Incrementos já implementados
 
-- Autenticação por cookie HTTP-only, workspaces e RBAC.
-- API REST, catálogo, prévia, perfil, transformações, dashboards e auditoria.
-- Ingestão CSV assíncrona em streaming com fila persistida e worker separado.
-- SeaweedFS como Object Storage S3-compatible.
-- Materialização Parquet com ZSTD e metadados/checksum.
-- Engine DuckDB isolada para agregações, correlação, transformações e exportação assíncrona.
-- Jobs analíticos, status consultável e download autenticado de exports.
-- Benchmarks sintéticos e CI de build/testes básicos.
-- Conversões analíticas estritas: valores incompatíveis deixam de ser convertidos silenciosamente para NULL/true.
-- Jobs de transformação/exportação vinculados à versão solicitada e validação otimista de concorrência.
-- Retentativas com backoff exponencial, heartbeat de lease e outbox transacional para exclusão de objetos.
-- Limites de jobs ativos por workspace, limite de benchmark, rate limiting geral, liveness/readiness e logs JSON.
-- Perfil de deploy separado: Compose de produção, imagens runtime não-root, Nginx e configuração via variáveis externas.
-- Scripts iniciais de backup/restauração e checklist operacional.
+- Autenticação por cookie HTTP-only, workspaces, RBAC, logs de auditoria e sessões.
+- Ingestão CSV assíncrona em streaming, agora com duas passagens e inferência baseada no arquivo inteiro.
+- Tipos heterogêneos ou valores incompatíveis são preservados em `dataset_quarantine_rows`; registros limpos seguem para analytics. Endpoint protegido expõe a quarentena.
+- SeaweedFS continua disponível apenas no perfil local `local-storage`; o perfil de produção usa S3 externo configurável.
+- Terraform cria buckets primário/DR privados, versionamento, criptografia, CRR, S3 Replication Time Control, métricas e políticas IAM de privilégio mínimo.
+- Parquet/ZSTD com checksum SHA-256, cache local por chave+checksum, TTL, limite de bytes e validação de conteúdo.
+- DuckDB com limites configuráveis de threads/memória, concorrência limitada e volume dedicado para spill.
+- Processos independentes para API analítica, materialização, transformação, exportação, benchmark/manutenção e ingestão CSV.
+- Transformação/exportação vinculadas à versão solicitada, lock otimista e jobs com backoff/heartbeat.
+- Outbox transacional para excluir arquivos raw, Parquet e exports. Em storage versionado, aguarda confirmação CRR e remove versões/marcadores nos buckets primário e DR.
+- MFA TOTP com segredo AES-256-GCM, proteção contra replay e códigos de recuperação aleatórios de 128 bits e uso único.
+- SSO OIDC opcional com discovery, state assinado, nonce, PKCE e validação de issuer/audience/JWKS.
+- Exportação de metadados pessoais associados à conta e registro de solicitações de titular.
+- Prometheus, métricas da API/engine/workers, regras de alerta e dashboard Grafana; Alertmanager com webhook configurado por segredo.
+- Verificação de dependências, Gitleaks, CodeQL, Dependency Review e validação Terraform no workflow de segurança.
+- Testes E2E positivos de MFA, privacidade, inferência/quarentena, DuckDB, transformação, exportação e exclusão; scripts k6 e concorrência para homologação.
+- Backup PostgreSQL/staging criptografado com age, upload externo em S3 e restauração destrutiva protegida por confirmação explícita.
+- Runbooks de TLS, DR, RPO/RTO, rollback, pentest e governança LGPD.
 
-## Limitações ainda conhecidas
+## Limitações e tarefas externas
 
-- A inferência de colunas no CSV ainda parte das primeiras 1.000 linhas. Valores incompatíveis descobertos depois causam falha visível na materialização; inferência global em duas passagens/quarentena continua pendente.
-- PostgreSQL mantém JSONB além do Parquet, duplicando armazenamento.
-- Consultas baixam Parquet para disco temporário; cache e consulta remota ainda não estão implementados.
-- Tipos de job ainda compartilham um worker analítico; isolamento de workloads é evolução futura.
-- SeaweedFS no Compose é single-node. Para produção crítica, use storage S3 compatível redundante/gerenciado.
-- O backup de volume precisa ser restaurado em ambiente isolado e testado; ele não oferece replicação ou recuperação em outra região por si só.
-- Métricas, alertas, SSO/MFA, pentest, revisão de segurança e políticas LGPD específicas dependem da operação e não são provisionados pelo repositório.
-- Testes de carga e cenários E2E abrangentes precisam ser executados em homologação antes de receber dados reais.
+- O Terraform foi escrito e validado no CI, mas ainda precisa ser revisado/aplicado na conta AWS do ambiente. CRR/RTC gera custos e a replicação é assíncrona.
+- A limpeza versionada espera todas as versões da chave confirmarem `ReplicationStatus=COMPLETED`. Objetos antigos exigem S3 Batch Replication; caso contrário, a outbox mantém a exclusão pendente/falha em vez de declarar apagamento concluído.
+- O S3 DR bucket não substitui replicação/PITR do PostgreSQL. A meta RPO ≤15 min para o banco exige WAL/PITR gerenciado.
+- Cache é local a cada instância/worker (volume compartilhado no Compose); não é cache distribuído entre regiões. O limite é uma meta operacional e precisa de dimensionamento conforme o tamanho dos datasets.
+- Tipos de job já estão separados por processo, mas isolamento/escala horizontal e limites definitivos precisam de benchmark com perfil de hardware real.
+- O OIDC precisa ser conectado ao IdP escolhido e validado com tenant/client real; MFA TOTP foi incluída no fluxo local, mas o fluxo corporativo precisa ser testado no provedor real.
+- A exportação de privacidade cobre metadados associados à conta, não um inventário legal completo de todos os dados pessoais dentro de datasets e anexos. Solicitações são registradas, mas ainda requerem análise/resolução pelo responsável da plataforma.
+- Não foi executado pentest independente, análise TLS externa, S3 failover real, backup/restore em conta de destino, nem medição de RPO/RTO. Os scripts e planos estão preparados para esses ensaios.
+- A existência dos controles técnicos não certifica conformidade LGPD. Controlador/operador, base legal, retenção, subprocessadores, transferências, canal de titulares e RIPD dependem de análise formal.
 
-## Validação
+## Validação automatizada
 
-O CI cobre build/typecheck, testes unitários TypeScript/Python, sintaxe dos Compose files e um smoke test de inicialização do perfil de produção com verificação de readiness da API, PostgreSQL e engine. Isso não substitui teste de carga, restauração cronometrada nem homologação operacional.
+O CI está sendo executado nesta branch com backend/frontend builds, testes Python/TypeScript, Compose de produção, configuração Prometheus/Alertmanager e E2E de produção local com SeaweedFS. O workflow de segurança verifica dependências, segredos, CodeQL e Terraform.
 
-## Estado para produção
+**Não marcar como aprovado antes de todas as execuções da branch terminarem verdes.** Testes de carga e failover com infraestrutura real são passos separados e não podem ser inferidos a partir do CI.
 
-**O incremento melhora a preparação, mas não concede aprovação automática de go-live.** Siga `docs/PRODUCAO_CHECKLIST.md`. Não exponha banco/Object Storage diretamente nem use dados reais antes de validar segredos, TLS, redundância, backup/restore, alertas, testes integrados e capacidade.
+## Estado para go-live
+
+**Ainda não é GO para produção com dados reais.** A branch prepara os mecanismos; o go-live depende de aplicar storage redundante, configurar secrets/IdP/TLS, executar testes de carga/falha/restore, medir RPO/RTO, obter pentest e aprovar governança de privacidade.
