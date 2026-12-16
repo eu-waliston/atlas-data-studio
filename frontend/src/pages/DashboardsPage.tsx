@@ -1,0 +1,28 @@
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, BarChart3, Clock3, LayoutDashboard, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api, dateTime } from '../lib/api';
+import { useApp } from '../App';
+import { ChartView } from '../components/ChartView';
+
+type Dashboard={id:string;name:string;description:string;created_at:string;updated_at:string;created_by_name?:string;config:{widgets:any[]}};
+export function DashboardsPage(){
+ const{workspace}=useApp();const canDelete=workspace?['owner','admin'].includes(workspace.role):false;const[items,setItems]=useState<Dashboard[]>([]);const[error,setError]=useState('');
+ const load=async()=>{if(!workspace)return;const r=await api.get('/dashboards',{params:{workspaceId:workspace.id}});setItems(r.data.dashboards);};
+ useEffect(()=>{load().catch(e=>setError(e.message));},[workspace?.id]);
+ const remove=async(d:Dashboard)=>{if(!confirm(`Excluir o dashboard “${d.name}”?`))return;try{await api.delete(`/dashboards/${d.id}`);setItems(v=>v.filter(x=>x.id!==d.id));}catch(e){setError(e instanceof Error?e.message:'Falha ao excluir.');}};
+ return <div className="stack-lg">{error&&<div className="alert error">{error}</div>}<div className="dashboard-intro panel"><div className="dashboard-intro-icon"><LayoutDashboard size={23}/></div><div><span className="eyebrow">ANALYTICS PRESENTATION</span><h3>Indicadores que contam uma história.</h3><p>Transforme consultas em visualizações salvas, organizadas e prontas para revisitar.</p></div><Link to="/explore" className="button primary"><Plus size={15}/> Criar dashboard</Link></div>
+ {items.length?<div className="dashboard-grid">{items.map(d=><article className="dashboard-card" key={d.id}><div className="dashboard-card-top"><div className="dashboard-thumbnail"><div className="thumb-bars"><i/><i/><i/><i/><i/><i/></div><div className="thumb-line"/></div>{canDelete&&<button className="icon-button danger-hover" onClick={()=>remove(d)} title="Excluir"><Trash2 size={15}/></button>}</div><div className="dashboard-card-content"><span className="eyebrow">DASHBOARD · {d.config?.widgets?.length??0} VISUALIZAÇÃO(ÕES)</span><h3>{d.name}</h3><p>{d.description||'Sem descrição adicional.'}</p><div className="dashboard-card-meta"><span><Clock3 size={13}/> Atualizado {dateTime(d.updated_at)}</span><span>{d.created_by_name??'Equipe'}</span></div><Link to={`/dashboards/${d.id}`} className="dashboard-open">Abrir dashboard <ArrowUpRight size={15}/></Link></div></article>)}</div>:<div className="empty-state large-empty"><div className="empty-icon"><BarChart3 size={24}/></div><span className="eyebrow">YOUR ANALYTICS CANVAS</span><h3>Nenhum dashboard criado ainda</h3><p>Execute uma análise no Laboratório e salve o resultado como dashboard. A configuração fica vinculada à fonte de dados.</p><Link to="/explore" className="button primary"><Sparkles size={15}/> Abrir laboratório analítico</Link></div>}
+ <div className="bottom-note"><div className="note-icon"><LayoutDashboard size={16}/></div><span>Dashboards guardam a definição da consulta. Os valores são recalculados ao abrir o painel, mantendo os resultados atualizados com os dados disponíveis.</span><span className="note-version">DASHBOARDS · 005</span></div></div>;
+}
+
+export function DashboardDetailPage(){
+ const{dashboardId}=useParams();const[dashboard,setDashboard]=useState<any>(null);const[error,setError]=useState('');const[loading,setLoading]=useState(true);const navigate=useNavigate();
+ useEffect(()=>{if(!dashboardId)return;api.get(`/dashboards/${dashboardId}`).then(r=>setDashboard(r.data.dashboard)).catch(e=>setError(e.message)).finally(()=>setLoading(false));},[dashboardId]);
+ if(loading)return <div className="loading-inline"><span className="spinner"/> Carregando dashboard…</div>;
+ if(error||!dashboard)return <div className="stack-md"><div className="alert error">{error||'Dashboard não encontrado.'}</div><Link to="/dashboards" className="back-link">Voltar aos dashboards</Link></div>;
+ const widgets=dashboard.config?.widgets??[];
+ return <div className="stack-lg"><div className="detail-back-row"><Link to="/dashboards" className="back-link">← Todos os dashboards</Link><div className="detail-actions"><span className="live-tag"><span className="status-dot"/> RECÁLCULO AO ABRIR</span></div></div><section className="dashboard-detail-header panel"><div><span className="eyebrow">ANALYTICS REPORT / PUBLISHED</span><h2>{dashboard.name}</h2><p>{dashboard.description||'Dashboard analítico do workspace.'}</p></div><div className="dashboard-detail-meta"><span><Clock3 size={14}/> Atualizado {dateTime(dashboard.updated_at)}</span><span>{widgets.length} visualização(ões)</span></div></section>
+ <div className="dashboard-widget-grid">{widgets.map((widget:any,index:number)=><section className="panel dashboard-widget" key={widget.id??index}><div className="widget-heading"><div><span className="eyebrow">WIDGET {String(index+1).padStart(2,'0')}</span><h3>{widget.title}</h3></div><span className="widget-type">{widget.chartType}</span></div>{widget.error?<div className="alert error">{widget.error}</div>:<><div className="widget-source">Fonte: <b>{widget.result?.dataset?.name??'Dataset'}</b> · {widget.result?.totalRecords??0} registros considerados</div><ChartView data={widget.result?.rows??[]} type={widget.chartType}/></>}</section>)}</div>
+ <div className="bottom-note"><div className="note-icon"><Sparkles size={16}/></div><span>As visualizações são recalculadas com a configuração salva. Para alterar a análise, crie uma nova versão no Laboratório Analítico.</span><span className="note-version">PUBLISHED VIEW · 006</span></div></div>;
+}

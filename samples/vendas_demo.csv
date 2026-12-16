@@ -1,0 +1,21 @@
+pedido_id;data;produto;categoria;regiao;vendedor;quantidade;valor_unitario;faturamento;canal
+000001;2026-01-05;Notebook;Eletrônicos;Sul;Ana;2;4200.00;8400.00;Online
+000002;2026-01-07;Mouse sem fio;Acessórios;Sudeste;Bruno;8;89.90;719.20;Loja
+000003;2026-01-09;Teclado mecânico;Acessórios;Sul;Carla;3;349.90;1049.70;Online
+000004;2026-01-13;Monitor 27;Eletrônicos;Nordeste;Diego;1;1299.00;1299.00;Parceiro
+000005;2026-01-18;Webcam;Acessórios;Centro-Oeste;Ana;4;219.90;879.60;Online
+000006;2026-02-02;Notebook;Eletrônicos;Sudeste;Bruno;1;4200.00;4200.00;Loja
+000007;2026-02-04;Headset;Acessórios;Sul;Carla;5;249.00;1245.00;Online
+000008;2026-02-09;Monitor 27;Eletrônicos;Norte;Diego;2;1299.00;2598.00;Parceiro
+000009;2026-02-14;Mouse sem fio;Acessórios;Sul;Ana;10;89.90;899.00;Online
+000010;2026-02-21;Teclado mecânico;Acessórios;Sudeste;Bruno;2;349.90;699.80;Loja
+000011;2026-03-01;Notebook;Eletrônicos;Sul;Carla;1;4200.00;4200.00;Online
+000012;2026-03-03;Webcam;Acessórios;Nordeste;Diego;3;219.90;659.70;Loja
+000013;2026-03-08;Monitor 27;Eletrônicos;Sudeste;Ana;2;1299.00;2598.00;Online
+000014;2026-03-15;Headset;Acessórios;Centro-Oeste;Bruno;6;249.00;1494.00;Parceiro
+000015;2026-03-19;Mouse sem fio;Acessórios;Sul;Carla;7;89.90;629.30;Online
+000016;2026-04-02;Notebook;Eletrônicos;Nordeste;Diego;1;4200.00;4200.00;Loja
+000017;2026-04-07;Teclado mecânico;Acessórios;Sul;Ana;4;349.90;1399.60;Online
+000018;2026-04-13;Monitor 27;Eletrônicos;Norte;Bruno;1;1299.00;1299.00;Parceiro
+000019;2026-04-20;Headset;Acessórios;Sudeste;Carla;3;249.00;747.00;Online
+000020;2026-04-28;Webcam;Acessórios;Sul;Diego;5;219.90;1099.50;Loja

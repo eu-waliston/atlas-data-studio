@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: atlas-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: atlas
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: atlas_dev_password
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - atlas_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  api:
+    build: ./backend
+    container_name: atlas-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      DATABASE_URL: postgresql://atlas:atlas_dev_password@db:5432/atlas
+      JWT_SECRET: change-this-local-secret-before-production-please-000000000
+      COOKIE_SECURE: "false"
+      FRONTEND_ORIGIN: http://localhost:5173
+      MAX_UPLOAD_MB: 20
+      MAX_DATASET_ROWS: 50000
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/migrations:/app/migrations
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build: ./frontend
+    container_name: atlas-web
+    restart: unless-stopped
+    environment:
+      API_PROXY_TARGET: http://api:4000
+    ports:
+      - "127.0.0.1:5174:5173"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+    depends_on:
+      - api
+
+volumes:
+  atlas_pgdata:
