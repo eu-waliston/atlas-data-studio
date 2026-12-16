@@ -32,10 +32,10 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 ENGINE_API_KEY = os.environ["ENGINE_API_KEY"]
 NODE_ENV = os.getenv("NODE_ENV", "development")
 if NODE_ENV == "production":
-    missing = [name for name in ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY") if not os.getenv(name)]
+    missing = [name for name in ("S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY") if not os.getenv(name)]
     if missing:
         raise RuntimeError("Missing production storage configuration: " + ", ".join(missing))
-S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:8333")
+S3_ENDPOINT = os.getenv("S3_ENDPOINT") or None
 S3_BUCKET = os.getenv("S3_BUCKET", "atlas-data")
 S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "atlas-s3-access")
 S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "atlas-s3-secret-change-me")
