@@ -316,7 +316,35 @@ datasetRouter.get('/:datasetId/export.csv', asyncRoute(async (req: AuthRequest, 
 datasetRouter.delete('/:datasetId', asyncRoute(async (req: AuthRequest, res) => {
   const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'admin');
-  await query('DELETE FROM datasets WHERE id=$1', [dataset.id]);
-  await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'dataset.delete', entityType: 'dataset', entityId: dataset.id, ip: req.ip });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const assets = await client.query<{ raw_object_key: string | null; parquet_object_key: string }>(
+      'SELECT raw_object_key,parquet_object_key FROM dataset_assets WHERE dataset_id=$1',
+      [dataset.id]
+    );
+    const exports = await client.query<{ object_key: string | null }>(
+      "SELECT result->>'objectKey' AS object_key FROM analytics_jobs WHERE dataset_id=$1 AND job_type='export'",
+      [dataset.id]
+    );
+    const objectKeys = [...new Set([
+      ...assets.rows.flatMap((asset) => [asset.raw_object_key, asset.parquet_object_key]),
+      ...exports.rows.map((item) => item.object_key)
+    ].filter((key): key is string => Boolean(key)))];
+    if (objectKeys.length) {
+      await client.query(
+        "INSERT INTO object_storage_deletions(workspace_id,object_keys) VALUES($1,$2)",
+        [dataset.workspace_id, objectKeys]
+      );
+    }
+    await client.query('DELETE FROM datasets WHERE id=$1', [dataset.id]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+  await audit({ workspaceId: dataset.workspace_id, actorId: req.user!.id, action: 'dataset.delete', entityType: 'dataset', entityId: dataset.id, metadata: { objectCleanupQueued: true }, ip: req.ip });
   res.status(204).send();
 }));
