@@ -1,3 +1,42 @@
+x-engine-environment: &engine-environment
+  NODE_ENV: production
+  DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+  ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
+  S3_ENDPOINT: ${ATLAS_S3_ENDPOINT:-}
+  S3_REGION: ${ATLAS_S3_REGION:-us-east-1}
+  S3_BUCKET: ${ATLAS_S3_BUCKET:?Set ATLAS_S3_BUCKET}
+  S3_ACCESS_KEY: ${ATLAS_S3_ACCESS_KEY:?Set ATLAS_S3_ACCESS_KEY}
+  S3_SECRET_KEY: ${ATLAS_S3_SECRET_KEY:?Set ATLAS_S3_SECRET_KEY}
+  PARQUET_CACHE_DIR: /data/cache
+  PARQUET_CACHE_MAX_BYTES: ${ATLAS_PARQUET_CACHE_MAX_BYTES:-21474836480}
+  PARQUET_CACHE_TTL_SECONDS: ${ATLAS_PARQUET_CACHE_TTL_SECONDS:-86400}
+  DUCKDB_THREADS: ${ATLAS_DUCKDB_THREADS:-4}
+  DUCKDB_MEMORY_LIMIT: ${ATLAS_DUCKDB_MEMORY_LIMIT:-2GB}
+  QUERY_CONCURRENCY: ${ATLAS_QUERY_CONCURRENCY:-4}
+  MAX_ASYNC_DATASET_ROWS: ${ATLAS_MAX_ASYNC_DATASET_ROWS:-2000000}
+  WORKER_POLL_SECONDS: ${ATLAS_WORKER_POLL_SECONDS:-2}
+
+x-engine-worker: &engine-worker
+  build:
+    context: ./engine
+    dockerfile: Dockerfile.prod
+  restart: unless-stopped
+  networks: [backend]
+  volumes:
+    - atlas_ingestion_files:/data/uploads
+    - atlas_parquet_cache:/data/cache
+  depends_on:
+    db:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3).read()"]
+    interval: 15s
+    timeout: 5s
+    retries: 10
+    start_period: 20s
+
 services:
   db:
     image: postgres:17-alpine
@@ -16,49 +55,21 @@ services:
       retries: 20
       start_period: 10s
 
+  # Optional single-node local storage for development/homologation only.
+  # Production should use an externally managed S3 bucket with versioning and replication.
   object-storage:
     image: chrislusf/seaweedfs:4.57
+    profiles: ["local-storage"]
     restart: unless-stopped
     command: ["mini", "-dir=/data"]
     environment:
       AWS_ACCESS_KEY_ID: ${ATLAS_S3_ACCESS_KEY:?Set ATLAS_S3_ACCESS_KEY}
       AWS_SECRET_ACCESS_KEY: ${ATLAS_S3_SECRET_KEY:?Set ATLAS_S3_SECRET_KEY}
-      S3_BUCKET: ${ATLAS_S3_BUCKET:-atlas-data}
+      S3_BUCKET: ${ATLAS_S3_BUCKET:?Set ATLAS_S3_BUCKET}
       WEED_ADMIN_PASSWORD: ${ATLAS_STORAGE_ADMIN_PASSWORD:?Set ATLAS_STORAGE_ADMIN_PASSWORD}
     volumes:
       - atlas_object_data:/data
     networks: [backend]
-
-  engine:
-    build:
-      context: ./engine
-      dockerfile: Dockerfile.prod
-    restart: unless-stopped
-    environment:
-      NODE_ENV: production
-      DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
-      S3_ENDPOINT: http://object-storage:8333
-      S3_BUCKET: ${ATLAS_S3_BUCKET:-atlas-data}
-      S3_ACCESS_KEY: ${ATLAS_S3_ACCESS_KEY:?Set ATLAS_S3_ACCESS_KEY}
-      S3_SECRET_KEY: ${ATLAS_S3_SECRET_KEY:?Set ATLAS_S3_SECRET_KEY}
-      STAGING_DIR: /data/uploads
-      MAX_ASYNC_DATASET_ROWS: ${ATLAS_MAX_ASYNC_DATASET_ROWS:-2000000}
-      WORKER_POLL_SECONDS: ${ATLAS_WORKER_POLL_SECONDS:-2}
-    volumes:
-      - atlas_ingestion_files:/data/uploads
-    networks: [backend]
-    depends_on:
-      db:
-        condition: service_healthy
-      object-storage:
-        condition: service_started
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
 
   migrate:
     build:
@@ -83,6 +94,62 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  engine:
+    build:
+      context: ./engine
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    environment:
+      <<: *engine-environment
+    volumes:
+      - atlas_parquet_cache:/data/cache
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  worker-materialize:
+    <<: *engine-worker
+    environment:
+      <<: *engine-environment
+      JOB_TYPES: materialize
+      PROCESS_STORAGE_DELETIONS: "false"
+      WORKER_NAME: materialize
+      METRICS_PORT: 9100
+
+  worker-transform:
+    <<: *engine-worker
+    environment:
+      <<: *engine-environment
+      JOB_TYPES: transform
+      PROCESS_STORAGE_DELETIONS: "false"
+      WORKER_NAME: transform
+      METRICS_PORT: 9100
+
+  worker-export:
+    <<: *engine-worker
+    environment:
+      <<: *engine-environment
+      JOB_TYPES: export
+      PROCESS_STORAGE_DELETIONS: "false"
+      WORKER_NAME: export
+      METRICS_PORT: 9100
+
+  worker-maintenance:
+    <<: *engine-worker
+    environment:
+      <<: *engine-environment
+      JOB_TYPES: benchmark
+      PROCESS_STORAGE_DELETIONS: "true"
+      WORKER_NAME: maintenance
+      METRICS_PORT: 9100
 
   api:
     build:
@@ -127,7 +194,7 @@ services:
       retries: 12
       start_period: 20s
 
-  worker:
+  worker-ingestion:
     build:
       context: ./backend
       dockerfile: Dockerfile.prod
@@ -138,9 +205,6 @@ services:
       DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
       DATABASE_SSL: ${ATLAS_DATABASE_SSL:-false}
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
-      ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
-      COOKIE_SECURE: "true"
-      FRONTEND_ORIGIN: ${ATLAS_FRONTEND_ORIGIN:?Set ATLAS_FRONTEND_ORIGIN}
       MAX_ASYNC_UPLOAD_MB: ${ATLAS_MAX_ASYNC_UPLOAD_MB:-512}
       MAX_ASYNC_DATASET_ROWS: ${ATLAS_MAX_ASYNC_DATASET_ROWS:-2000000}
       UPLOAD_DIR: /data/uploads
@@ -165,10 +229,61 @@ services:
       api:
         condition: service_healthy
 
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${ATLAS_METRICS_RETENTION_DAYS:-15}d
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - atlas_prometheus_data:/prometheus
+    networks: [backend]
+    depends_on: [api, engine]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - atlas_alertmanager_data:/alertmanager
+    networks: [backend]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${ATLAS_GRAFANA_USER:?Set ATLAS_GRAFANA_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${ATLAS_GRAFANA_PASSWORD:?Set ATLAS_GRAFANA_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - atlas_grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks: [backend]
+    depends_on: [prometheus]
+
 volumes:
   atlas_pgdata:
   atlas_ingestion_files:
   atlas_object_data:
+  atlas_parquet_cache:
+  atlas_prometheus_data:
+  atlas_alertmanager_data:
+  atlas_grafana_data:
 
 networks:
   frontend:
