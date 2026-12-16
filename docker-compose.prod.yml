@@ -34,6 +34,7 @@ x-engine-worker: &engine-worker
     - atlas_ingestion_files:/data/uploads
     - atlas_parquet_cache:/data/cache
     - atlas_duckdb_tmp:/data/duckdb-tmp
+    - *postgres-ca-volume
   depends_on:
     migrate:
       condition: service_completed_successfully
@@ -68,12 +69,16 @@ services:
   db-dump:
     image: postgres:17-alpine
     profiles: ["operations"]
-    entrypoint: ["pg_dump"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec pg_dump --no-owner --no-acl --format=custom "$ATLAS_DATABASE_URL"
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
       PGSSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
       PGSSLROOTCERT: /run/secrets/atlas-pg-ca.crt
     networks: [backend]
+    volumes:
+      - *postgres-ca-volume
 
   db-restore:
     image: postgres:17-alpine
@@ -83,8 +88,10 @@ services:
       - exec pg_restore --clean --if-exists --no-owner --no-acl --dbname="$ATLAS_DATABASE_URL"
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      PGSSLMODE: ${ATLAS_PGSSLMODE:-require}
+      PGSSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
     networks: [backend]
+    volumes:
+      - *postgres-ca-volume
 
   object-storage:
     image: chrislusf/seaweedfs:4.57
@@ -121,6 +128,8 @@ services:
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
     networks: [backend]
+    volumes:
+      - *postgres-ca-volume
 
   engine:
     build:
@@ -214,6 +223,7 @@ services:
       MAX_ASYNC_DATASET_ROWS: ${ATLAS_MAX_ASYNC_DATASET_ROWS:-2000000}
       UPLOAD_DIR: /data/uploads
     volumes:
+      - *postgres-ca-volume
       - atlas_ingestion_files:/data/uploads
     networks: [backend]
     depends_on:
@@ -237,15 +247,19 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-false}
+      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-true}
+      DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
       ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
+      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-true}
+      DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?Set MFA_ENCRYPTION_KEY}
       FRONTEND_ORIGIN: ${ATLAS_FRONTEND_ORIGIN:?Set ATLAS_FRONTEND_ORIGIN}
       MAX_ASYNC_UPLOAD_MB: ${ATLAS_MAX_ASYNC_UPLOAD_MB:-512}
       MAX_ASYNC_DATASET_ROWS: ${ATLAS_MAX_ASYNC_DATASET_ROWS:-2000000}
       UPLOAD_DIR: /data/uploads
     volumes:
+      - *postgres-ca-volume
       - atlas_ingestion_files:/data/uploads
     networks: [backend]
     depends_on:
