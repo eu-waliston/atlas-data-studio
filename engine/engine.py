@@ -905,6 +905,25 @@ def process_one_storage_deletion() -> bool:
                 (deletion["id"],),
             )
             deletion["attempts"] = int(deletion["attempts"]) + 1
+
+    heartbeat_stop = threading.Event()
+    def refresh_deletion_lease():
+        while not heartbeat_stop.wait(30):
+            try:
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE object_storage_deletions SET locked_at=NOW(),updated_at=NOW() "
+                        "WHERE id=%s AND status='processing'",
+                        (deletion["id"],),
+                    )
+            except Exception as error:
+                print(f"Could not refresh object deletion lease {deletion['id']}: {error}", flush=True)
+    heartbeat = threading.Thread(
+        target=refresh_deletion_lease,
+        daemon=True,
+        name=f"atlas-storage-delete-heartbeat-{deletion['id']}",
+    )
+    heartbeat.start()
     try:
         keys = [key for key in (deletion.get("object_keys") or []) if key]
         for start in range(0, len(keys), 1000):
@@ -936,6 +955,9 @@ def process_one_storage_deletion() -> bool:
             )
         STORAGE_DELETIONS.labels("failed").inc()
         print(f"Object deletion {deletion['id']} failed: {message}", flush=True)
+    finally:
+        heartbeat_stop.set()
+        heartbeat.join(timeout=1)
     return True
 
 
