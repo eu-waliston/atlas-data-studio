@@ -95,6 +95,7 @@ services:
       ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:-atlas-engine-local-key-change-this-000000}
       S3_ENDPOINT: http://object-storage:8333
       S3_BUCKET: atlas-data
+      S3_VERSIONED_STORAGE: "false"
       S3_ACCESS_KEY: ${ATLAS_S3_ACCESS_KEY:-atlas-s3-access}
       S3_SECRET_KEY: ${ATLAS_S3_SECRET_KEY:-atlas-s3-secret-change-me}
       S3_REGION: us-east-1
