@@ -4,15 +4,18 @@ import { dirname, resolve } from 'node:path';
 import { pool } from './db.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migrations = ['001_initial.sql', '002_dataset_versions.sql', '003_ingestion_jobs.sql'];
+const migrations = [
+  '001_initial.sql',
+  '002_dataset_versions.sql',
+  '003_ingestion_jobs.sql',
+  '004_analytics_storage.sql'
+];
 
 try {
   await pool.query('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
-
   for (const name of migrations) {
     const alreadyApplied = await pool.query('SELECT 1 FROM schema_migrations WHERE name=$1', [name]);
     if (alreadyApplied.rowCount) continue;
-
     const sql = await readFile(resolve(here, '../migrations', name), 'utf8');
     const client = await pool.connect();
     try {

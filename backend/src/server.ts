@@ -11,6 +11,7 @@ import { workspaceRouter } from './modules/workspaces.js';
 import { datasetRouter } from './modules/datasets.js';
 import { ingestionRouter } from './modules/ingestion.js';
 import { analyticsRouter } from './modules/analytics.js';
+import { jobsRouter } from './modules/jobs.js';
 import { dashboardRouter } from './modules/dashboards.js';
 import { coreRouter } from './modules/core.js';
 import { HttpError } from './utils/http.js';
@@ -25,19 +26,27 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
 
 app.get('/health', async (_req, res) => {
-  try { await pool.query('SELECT 1'); res.json({ status: 'ok', service: 'atlas-api', database: 'connected' }); }
-  catch { res.status(503).json({ status: 'error', service: 'atlas-api', database: 'unavailable' }); }
+  try {
+    await pool.query('SELECT 1');
+    res.json({ status: 'ok', service: 'atlas-api', database: 'connected' });
+  } catch {
+    res.status(503).json({ status: 'error', service: 'atlas-api', database: 'unavailable' });
+  }
 });
+
 app.use('/api/v1/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHeaders: true, legacyHeaders: false }), authRouter);
 app.use('/api/v1', authenticate);
 app.use('/api/v1/workspaces', workspaceRouter);
 app.use('/api/v1/datasets', datasetRouter);
 app.use('/api/v1/ingestion', ingestionRouter);
 app.use('/api/v1/queries', analyticsRouter);
+app.use('/api/v1', jobsRouter);
 app.use('/api/v1/dashboards', dashboardRouter);
 app.use('/api/v1', coreRouter);
 
-app.use((req, res) => res.status(404).json({ error: { message: 'Rota não encontrada: ' + req.method + ' ' + req.path, code: 'NOT_FOUND' } }));
+app.use((req, res) => res.status(404).json({
+  error: { message: 'Rota não encontrada: ' + req.method + ' ' + req.path, code: 'NOT_FOUND' }
+}));
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (error instanceof HttpError) return res.status(error.status).json({ error: { message: error.message, code: error.code } });
   if (error && typeof error === 'object' && 'code' in error && (error as any).code === 'LIMIT_FILE_SIZE') {
