@@ -32,6 +32,20 @@ class EngineHelpersTest(unittest.TestCase):
     def test_s3_uses_path_style_for_local_s3_endpoints(self):
         self.assertEqual(engine.s3.meta.config.s3["addressing_style"], "path")
 
+    def test_invalid_numeric_value_is_rejected_not_silently_nulled(self):
+        with self.assertRaisesRegex(ValueError, "Valor numérico inválido"):
+            engine.coerce_parquet_value("dez", "DOUBLE", "amount", 1001)
+
+    def test_boolean_conversion_is_explicit(self):
+        self.assertTrue(engine.coerce_parquet_value("sim", "BOOLEAN", "active", 1))
+        self.assertFalse(engine.coerce_parquet_value("não", "BOOLEAN", "active", 2))
+        with self.assertRaisesRegex(ValueError, "Valor booleano inválido"):
+            engine.coerce_parquet_value("talvez", "BOOLEAN", "active", 3)
+
+    def test_non_finite_numeric_value_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "não finito"):
+            engine.coerce_parquet_value("NaN", "DOUBLE", "amount", 4)
+
     def test_duckdb_parquet_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.parquet"
