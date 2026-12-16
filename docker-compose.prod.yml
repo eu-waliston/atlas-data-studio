@@ -89,6 +89,7 @@ services:
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
       PGSSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
+      PGSSLROOTCERT: /run/secrets/atlas-pg-ca.crt
     networks: [backend]
     volumes:
       - *postgres-ca-volume
@@ -251,8 +252,6 @@ services:
       DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
       ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
-      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-true}
-      DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?Set MFA_ENCRYPTION_KEY}
       FRONTEND_ORIGIN: ${ATLAS_FRONTEND_ORIGIN:?Set ATLAS_FRONTEND_ORIGIN}
       MAX_ASYNC_UPLOAD_MB: ${ATLAS_MAX_ASYNC_UPLOAD_MB:-512}
