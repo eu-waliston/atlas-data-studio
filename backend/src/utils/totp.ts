@@ -65,8 +65,8 @@ export function matchTotpStep(
   timestamp = Date.now(),
   window = 1
 ): number | null {
-  const candidate = code.replace(/\\s|-/g, '');
-  if (!/^\\d{6}$/.test(candidate)) return null;
+  const candidate = code.replace(/[ \t\r\n-]/g, '');
+  if (candidate.length !== 6 || [...candidate].some((character) => character < '0' || character > '9')) return null;
   const supplied = Buffer.from(candidate);
   const currentStep = Math.floor(timestamp / 1000 / 30);
   for (let offset = -window; offset <= window; offset += 1) {
