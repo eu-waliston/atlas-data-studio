@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { pool } from './db.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migrations = ['001_initial.sql', '002_dataset_versions.sql', '003_ingestion_jobs.sql', '004_object_storage_and_jobs.sql'];
+const migrations = ['001_initial.sql', '002_dataset_versions.sql', '003_ingestion_jobs.sql'];
 
 try {
   await pool.query('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
