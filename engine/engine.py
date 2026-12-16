@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import tempfile
 import threading
@@ -24,10 +25,15 @@ from psycopg.types.json import Jsonb
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 ENGINE_API_KEY = os.environ["ENGINE_API_KEY"]
-S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://minio:9000")
+NODE_ENV = os.getenv("NODE_ENV", "development")
+if NODE_ENV == "production":
+    missing = [name for name in ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY") if not os.getenv(name)]
+    if missing:
+        raise RuntimeError("Missing production storage configuration: " + ", ".join(missing))
+S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://localhost:8333")
 S3_BUCKET = os.getenv("S3_BUCKET", "atlas-data")
-S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "atlas-minio")
-S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "atlas-minio-secret-change-me")
+S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "atlas-s3-access")
+S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "atlas-s3-secret-change-me")
 STAGING_DIR = Path(os.getenv("STAGING_DIR", "/data/uploads"))
 MAX_ROWS = int(os.getenv("MAX_ASYNC_DATASET_ROWS", "2000000"))
 WORKER_POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "1.5"))
@@ -117,6 +123,29 @@ def download_parquet(asset: dict) -> Path:
     return path
 
 
+def coerce_parquet_value(value: Any, kind: str, column: str, row_number: int):
+    if value is None:
+        return None
+    if kind == "DOUBLE":
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f"Valor numérico inválido na coluna '{column}', linha {row_number}.") from error
+        if not math.isfinite(number):
+            raise ValueError(f"Valor numérico não finito na coluna '{column}', linha {row_number}.")
+        return number
+    if kind == "BOOLEAN":
+        if isinstance(value, bool):
+            return value
+        normalized = str(value).strip().lower()
+        if normalized in ("true", "1", "sim", "yes", "s"):
+            return True
+        if normalized in ("false", "0", "não", "nao", "no", "n"):
+            return False
+        raise ValueError(f"Valor booleano inválido na coluna '{column}', linha {row_number}.")
+    return str(value)
+
+
 def build_parquet_from_postgres(dataset_id: str, version: int, columns: list[dict], target: Path):
     if not columns:
         raise ValueError("Dataset does not contain columns")
@@ -143,22 +172,12 @@ def build_parquet_from_postgres(dataset_id: str, version: int, columns: list[dic
                 if not records:
                     break
                 batch = []
-                for record in records:
+                for offset, record in enumerate(records):
                     row = record["data"] or {}
-                    values = []
-                    for key, kind in types:
-                        value = row.get(key)
-                        if value is None:
-                            values.append(None)
-                        elif kind == "DOUBLE":
-                            try:
-                                values.append(float(value))
-                            except (TypeError, ValueError, OverflowError):
-                                values.append(None)
-                        elif kind == "BOOLEAN":
-                            values.append(bool(value))
-                        else:
-                            values.append(str(value))
+                    values = [
+                        coerce_parquet_value(row.get(key), kind, key, count + offset + 1)
+                        for key, kind in types
+                    ]
                     batch.append(tuple(values))
                 con.executemany(insert_sql, batch)
                 count += len(batch)
@@ -245,6 +264,7 @@ def process_transform(job: dict):
     operations = (job.get("payload") or {}).get("operations", [])
     if not operations or len(operations) > 20:
         raise ValueError("Invalid transformation list")
+    requested_version = int((job.get("payload") or {}).get("sourceVersion", 0) or 0)
     with db() as pg:
         dataset = pg.execute(
             "SELECT id,workspace_id,name,current_version,columns,row_count,created_by FROM datasets WHERE id=%s",
@@ -252,17 +272,17 @@ def process_transform(job: dict):
         ).fetchone()
         if not dataset:
             raise ValueError("Dataset not found")
-        previous_version = int(dataset["current_version"])
+        previous_version = requested_version or int(dataset["current_version"])
+        if int(dataset["current_version"]) != previous_version:
+            raise ValueError(
+                f"Dataset version changed before transformation (requested {previous_version}, current {dataset['current_version']})."
+            )
         asset = pg.execute(
             "SELECT raw_object_key,parquet_object_key FROM dataset_assets WHERE dataset_id=%s AND version_number=%s",
             (dataset_id, previous_version),
         ).fetchone()
         if not asset:
             raise ValueError("Dataset Parquet asset is not ready")
-        next_version = int(pg.execute(
-            "SELECT COALESCE(MAX(version_number),0)+1 AS version FROM dataset_versions WHERE dataset_id=%s",
-            (dataset_id,),
-        ).fetchone()["version"])
         columns = [dict(column) for column in dataset["columns"]]
 
     source = temp_path("atlas-transform-in-", ".parquet")
@@ -334,11 +354,21 @@ def process_transform(job: dict):
             if not updated_columns:
                 raise ValueError("A dataset must keep at least one column")
             row_count = int(con.execute("SELECT COUNT(*) FROM dataset_data").fetchone()[0])
-            new_object_key = object_key(dataset_id, next_version)
-            s3.upload_file(str(target), S3_BUCKET, new_object_key, ExtraArgs={"ContentType": "application/vnd.apache.parquet"})
-
+            new_object_key = ""
             with db() as pg:
                 with pg.transaction():
+                    locked = pg.execute(
+                        "SELECT current_version FROM datasets WHERE id=%s FOR UPDATE",
+                        (dataset_id,),
+                    ).fetchone()
+                    if not locked or int(locked["current_version"]) != previous_version:
+                        raise ValueError("Dataset changed while the transformation was running; no version was committed.")
+                    next_version = int(pg.execute(
+                        "SELECT COALESCE(MAX(version_number),0)+1 AS version FROM dataset_versions WHERE dataset_id=%s",
+                        (dataset_id,),
+                    ).fetchone()["version"])
+                    new_object_key = object_key(dataset_id, next_version)
+                    s3.upload_file(str(target), S3_BUCKET, new_object_key, ExtraArgs={"ContentType": "application/vnd.apache.parquet"})
                     pg.execute(
                         "INSERT INTO dataset_versions(dataset_id,version_number,parent_version,columns,row_count,description,transformations,created_by) "
                         "VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -390,12 +420,21 @@ def process_export(job: dict):
     dataset_id = str(job["dataset_id"])
     with db() as pg:
         dataset = pg.execute(
-            "SELECT workspace_id,name,current_version,columns FROM datasets WHERE id=%s",
+            "SELECT workspace_id,name,current_version FROM datasets WHERE id=%s",
             (dataset_id,),
         ).fetchone()
-    if not dataset:
-        raise ValueError("Dataset not found")
-    _, asset = read_asset(dataset_id, int(dataset["current_version"]))
+        if not dataset:
+            raise ValueError("Dataset not found")
+        requested_version = int((job.get("payload") or {}).get("sourceVersion", dataset["current_version"]))
+        version_row = pg.execute(
+            "SELECT columns,row_count FROM dataset_versions WHERE dataset_id=%s AND version_number=%s",
+            (dataset_id, requested_version),
+        ).fetchone()
+    if not version_row:
+        raise ValueError("Requested dataset version not found")
+    dataset["columns"] = version_row["columns"]
+    dataset["current_version"] = requested_version
+    _, asset = read_asset(dataset_id, requested_version)
     source = download_parquet(asset)
     target = temp_path("atlas-export-", ".csv")
     try:
@@ -492,7 +531,8 @@ def process_one_job() -> bool:
         with conn.transaction():
             job = conn.execute(
                 "SELECT * FROM analytics_jobs "
-                "WHERE status='queued' OR (status='processing' AND locked_at < NOW() - INTERVAL '10 minutes') "
+                "WHERE (status='queued' AND next_run_at <= NOW()) "
+                "OR (status='processing' AND locked_at < NOW() - INTERVAL '10 minutes') "
                 "ORDER BY CASE WHEN job_type='materialize' THEN 0 ELSE 1 END, created_at ASC "
                 "FOR UPDATE SKIP LOCKED LIMIT 1"
             ).fetchone()
@@ -504,6 +544,21 @@ def process_one_job() -> bool:
                 (job["id"],),
             )
             job["attempts"] = int(job["attempts"]) + 1
+
+    heartbeat_stop = threading.Event()
+    def refresh_lease():
+        while not heartbeat_stop.wait(30):
+            try:
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE analytics_jobs SET locked_at=NOW(),updated_at=NOW() "
+                        "WHERE id=%s AND status='processing'",
+                        (job["id"],),
+                    )
+            except Exception as error:
+                print(f"Could not refresh lease for analytics job {job['id']}: {error}", flush=True)
+    heartbeat = threading.Thread(target=refresh_lease, daemon=True, name=f"atlas-job-heartbeat-{job['id']}")
+    heartbeat.start()
     try:
         job_type = job["job_type"]
         if job_type == "materialize":
@@ -528,11 +583,16 @@ def process_one_job() -> bool:
         with db() as conn:
             conn.execute(
                 "UPDATE analytics_jobs SET status=CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,"
+                "next_run_at=CASE WHEN attempts < 3 THEN NOW() + make_interval(secs => "
+                "LEAST(300, (5 * POWER(2, GREATEST(attempts - 1, 0)))::integer)) ELSE next_run_at END,"
                 "error_message=%s,locked_at=NULL,finished_at=CASE WHEN attempts >= 3 THEN NOW() ELSE NULL END,"
                 "updated_at=NOW() WHERE id=%s",
                 (message, job["id"]),
             )
         print(f"Analytics job {job['id']} failed: {message}", flush=True)
+    finally:
+        heartbeat_stop.set()
+        heartbeat.join(timeout=1)
     return True
 
 
@@ -724,11 +784,58 @@ def download_export(job_id: str):
     return StreamingResponse(stream(), media_type="text/csv; charset=utf-8")
 
 
+def process_one_storage_deletion() -> bool:
+    with db() as conn:
+        with conn.transaction():
+            deletion = conn.execute(
+                "SELECT * FROM object_storage_deletions "
+                "WHERE (status='queued' AND next_run_at <= NOW()) "
+                "OR (status='processing' AND locked_at < NOW() - INTERVAL '10 minutes') "
+                "ORDER BY created_at ASC FOR UPDATE SKIP LOCKED LIMIT 1"
+            ).fetchone()
+            if not deletion:
+                return False
+            conn.execute(
+                "UPDATE object_storage_deletions SET status='processing',attempts=attempts+1,"
+                "locked_at=NOW(),updated_at=NOW() WHERE id=%s",
+                (deletion["id"],),
+            )
+            deletion["attempts"] = int(deletion["attempts"]) + 1
+    try:
+        keys = [key for key in (deletion.get("object_keys") or []) if key]
+        for start in range(0, len(keys), 1000):
+            batch = keys[start:start + 1000]
+            if batch:
+                s3.delete_objects(
+                    Bucket=S3_BUCKET,
+                    Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True},
+                )
+        with db() as conn:
+            conn.execute(
+                "UPDATE object_storage_deletions SET status='completed',locked_at=NULL,"
+                "finished_at=NOW(),error_message=NULL,updated_at=NOW() WHERE id=%s",
+                (deletion["id"],),
+            )
+    except Exception as error:
+        message = str(error)[:1000] or "Unknown object deletion error"
+        with db() as conn:
+            conn.execute(
+                "UPDATE object_storage_deletions SET status=CASE WHEN attempts < 8 THEN 'queued' ELSE 'failed' END,"
+                "next_run_at=CASE WHEN attempts < 8 THEN NOW() + make_interval(secs => "
+                "LEAST(3600, (15 * POWER(2, GREATEST(attempts - 1, 0)))::integer)) ELSE next_run_at END,"
+                "locked_at=NULL,error_message=%s,finished_at=CASE WHEN attempts >= 8 THEN NOW() ELSE NULL END,"
+                "updated_at=NOW() WHERE id=%s",
+                (message, deletion["id"]),
+            )
+        print(f"Object deletion {deletion['id']} failed: {message}", flush=True)
+    return True
+
+
 def worker_loop():
     print("Atlas DuckDB/Parquet worker started", flush=True)
     while True:
         try:
-            if not process_one_job():
+            if not process_one_storage_deletion() and not process_one_job():
                 time.sleep(WORKER_POLL_SECONDS)
         except Exception as error:
             print(f"Analytics worker loop error: {error}", flush=True)
