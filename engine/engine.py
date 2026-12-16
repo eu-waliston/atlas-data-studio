@@ -45,6 +45,12 @@ STAGING_DIR = Path(os.getenv("STAGING_DIR", "/data/uploads"))
 MAX_ROWS = int(os.getenv("MAX_ASYNC_DATASET_ROWS", "2000000"))
 WORKER_POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "1.5"))
 S3_REGION = os.getenv("S3_REGION", "us-east-1")
+S3_DR_BUCKET = os.getenv("S3_DR_BUCKET") or None
+S3_DR_REGION = os.getenv("S3_DR_REGION", "")
+S3_DR_ENDPOINT = os.getenv("S3_DR_ENDPOINT") or None
+S3_VERSIONED_STORAGE = os.getenv("S3_VERSIONED_STORAGE", "false").lower() == "true"
+if NODE_ENV == "production" and S3_VERSIONED_STORAGE and (not S3_DR_BUCKET or not S3_DR_REGION):
+    raise RuntimeError("Versioned production storage requires S3_DR_BUCKET and S3_DR_REGION.")
 PARQUET_CACHE_DIR = Path(os.getenv("PARQUET_CACHE_DIR", "/data/cache"))
 PARQUET_CACHE_MAX_BYTES = int(os.getenv("PARQUET_CACHE_MAX_BYTES", str(20 * 1024 * 1024 * 1024)))
 PARQUET_CACHE_TTL_SECONDS = int(os.getenv("PARQUET_CACHE_TTL_SECONDS", "86400"))
@@ -72,6 +78,15 @@ s3 = boto3.client(
     region_name=S3_REGION,
     config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3, "mode": "standard"}),
 )
+
+s3_dr = boto3.client(
+    "s3",
+    endpoint_url=S3_DR_ENDPOINT or S3_ENDPOINT,
+    aws_access_key_id=S3_ACCESS_KEY,
+    aws_secret_access_key=S3_SECRET_KEY,
+    region_name=S3_DR_REGION or S3_REGION,
+    config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3, "mode": "standard"}),
+) if S3_DR_BUCKET else None
 
 app = FastAPI(title="Atlas Analytics Engine", version="1.1.0")
 
@@ -888,6 +903,71 @@ def download_export(job_id: str):
     return StreamingResponse(stream(), media_type="text/csv; charset=utf-8")
 
 
+def purge_all_object_versions(client, bucket: str, key: str):
+    key_marker = None
+    version_marker = None
+    while True:
+        arguments = {"Bucket": bucket, "Prefix": key}
+        if key_marker:
+            arguments["KeyMarker"] = key_marker
+        if version_marker:
+            arguments["VersionIdMarker"] = version_marker
+        response = client.list_object_versions(**arguments)
+        objects = [
+            {"Key": item["Key"], "VersionId": item["VersionId"]}
+            for item in (response.get("Versions") or []) + (response.get("DeleteMarkers") or [])
+            if item.get("Key") == key
+        ]
+        for start in range(0, len(objects), 1000):
+            batch = objects[start:start + 1000]
+            if not batch:
+                continue
+            deleted = client.delete_objects(
+                Bucket=bucket,
+                Delete={"Objects": batch, "Quiet": True},
+            )
+            if deleted.get("Errors"):
+                raise RuntimeError(
+                    f"Version purge failed in bucket {bucket}: " + json.dumps(deleted["Errors"][:5])
+                )
+        if not response.get("IsTruncated"):
+            break
+        key_marker = response.get("NextKeyMarker")
+        version_marker = response.get("NextVersionIdMarker")
+        if not key_marker:
+            raise RuntimeError("S3 version listing was truncated without a continuation marker.")
+
+
+def assert_object_replication_completed(key: str):
+    try:
+        head = s3.head_object(Bucket=S3_BUCKET, Key=key)
+    except Exception as error:
+        raise RuntimeError(f"Could not confirm primary object replication state for {key}: {error}") from error
+    status = head.get("ReplicationStatus")
+    if status != "COMPLETED":
+        raise RuntimeError(
+            f"Object {key} is not fully replicated yet (status={status or 'unknown'}); deletion will retry."
+        )
+
+
+def delete_storage_object(key: str):
+    if not S3_VERSIONED_STORAGE:
+        response = s3.delete_objects(
+            Bucket=S3_BUCKET,
+            Delete={"Objects": [{"Key": key}], "Quiet": True},
+        )
+        if response.get("Errors"):
+            raise RuntimeError("Object storage returned deletion errors: " + json.dumps(response["Errors"][:5]))
+        return
+
+    if not S3_DR_BUCKET or s3_dr is None:
+        raise RuntimeError("Versioned storage deletion requires a configured DR bucket.")
+    # Wait until CRR confirms the primary object is replicated before purging both buckets.
+    assert_object_replication_completed(key)
+    purge_all_object_versions(s3, S3_BUCKET, key)
+    purge_all_object_versions(s3_dr, S3_DR_BUCKET, key)
+
+
 def process_one_storage_deletion() -> bool:
     with db() as conn:
         with conn.transaction():
@@ -926,15 +1006,8 @@ def process_one_storage_deletion() -> bool:
     heartbeat.start()
     try:
         keys = [key for key in (deletion.get("object_keys") or []) if key]
-        for start in range(0, len(keys), 1000):
-            batch = keys[start:start + 1000]
-            if batch:
-                response = s3.delete_objects(
-                    Bucket=S3_BUCKET,
-                    Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True},
-                )
-                if response.get("Errors"):
-                    raise RuntimeError("Object storage returned deletion errors: " + json.dumps(response["Errors"][:5]))
+        for key in keys:
+            delete_storage_object(key)
         with db() as conn:
             conn.execute(
                 "UPDATE object_storage_deletions SET status='completed',locked_at=NULL,"
