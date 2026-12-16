@@ -20,8 +20,13 @@ volume="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_ob
 [ -n "$volume" ] || { echo "SeaweedFS data volume not found for project $PROJECT" >&2; exit 1; }
 docker run --rm -v "$volume:/data:ro" -v "$BACKUP_DIR:/backup" alpine:3.20 \
   sh -c 'tar -czf /backup/object-storage.tar.gz -C /data .'
+
+staging_volume="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_ingestion_files" --filter "label=com.docker.compose.project=$PROJECT" | head -n 1)"
+[ -n "$staging_volume" ] || { echo "Ingestion staging volume not found for project $PROJECT" >&2; exit 1; }
+docker run --rm -v "$staging_volume:/data:ro" -v "$BACKUP_DIR:/backup" alpine:3.20 \
+  sh -c 'tar -czf /backup/staging-files.tar.gz -C /data .'
 (
   cd "$BACKUP_DIR"
-  sha256sum database.dump object-storage.tar.gz > SHA256SUMS
+  sha256sum database.dump object-storage.tar.gz staging-files.tar.gz > SHA256SUMS
 )
 echo "Backup completed: $BACKUP_DIR"
