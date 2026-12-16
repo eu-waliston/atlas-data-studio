@@ -97,18 +97,58 @@ services:
       S3_BUCKET: atlas-data
       S3_ACCESS_KEY: ${ATLAS_S3_ACCESS_KEY:-atlas-s3-access}
       S3_SECRET_KEY: ${ATLAS_S3_SECRET_KEY:-atlas-s3-secret-change-me}
+      S3_REGION: us-east-1
+      PARQUET_CACHE_DIR: /data/cache
+      PARQUET_CACHE_MAX_BYTES: 2147483648
+      PARQUET_CACHE_TTL_SECONDS: 86400
+      DUCKDB_THREADS: 4
+      DUCKDB_MEMORY_LIMIT: 2GB
+      QUERY_CONCURRENCY: 2
       STAGING_DIR: /data/uploads
       MAX_ASYNC_DATASET_ROWS: 2000000
       WORKER_POLL_SECONDS: 1.5
     volumes:
       - atlas_ingestion_files:/data/uploads
+      - atlas_parquet_cache:/data/cache
     depends_on:
       db:
         condition: service_healthy
       object-storage:
         condition: service_started
-      api:
+
+  engine-worker:
+    build: ./engine
+    container_name: atlas-engine-worker
+    restart: unless-stopped
+    command: ["python", "engine_worker.py"]
+    environment:
+      DATABASE_URL: postgresql://atlas:atlas_dev_password@db:5432/atlas
+      ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:-atlas-engine-local-key-change-this-000000}
+      S3_ENDPOINT: http://object-storage:8333
+      S3_BUCKET: atlas-data
+      S3_ACCESS_KEY: ${ATLAS_S3_ACCESS_KEY:-atlas-s3-access}
+      S3_SECRET_KEY: ${ATLAS_S3_SECRET_KEY:-atlas-s3-secret-change-me}
+      S3_REGION: us-east-1
+      PARQUET_CACHE_DIR: /data/cache
+      PARQUET_CACHE_MAX_BYTES: 2147483648
+      PARQUET_CACHE_TTL_SECONDS: 86400
+      DUCKDB_THREADS: 4
+      DUCKDB_MEMORY_LIMIT: 2GB
+      QUERY_CONCURRENCY: 2
+      STAGING_DIR: /data/uploads
+      MAX_ASYNC_DATASET_ROWS: 2000000
+      WORKER_POLL_SECONDS: 1.5
+      JOB_TYPES: materialize,transform,export,benchmark
+      PROCESS_STORAGE_DELETIONS: "true"
+      WORKER_NAME: local-all
+    volumes:
+      - atlas_ingestion_files:/data/uploads
+      - atlas_parquet_cache:/data/cache
+    depends_on:
+      db:
         condition: service_healthy
+      object-storage:
+        condition: service_started
 
   web:
     build: ./frontend
@@ -129,3 +169,4 @@ volumes:
   atlas_pgdata:
   atlas_ingestion_files:
   atlas_object_data:
+  atlas_parquet_cache:
