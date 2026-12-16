@@ -29,3 +29,9 @@ variable "backup_prefix" {
   default     = "atlas-backups"
   description = "Prefix where encrypted database/staging backups are written in the DR bucket."
 }
+
+variable "alert_emails" {
+  type        = set(string)
+  default     = []
+  description = "Optional email recipients for cross-region replication CloudWatch alarms. Each recipient must confirm the SNS subscription."
+}
