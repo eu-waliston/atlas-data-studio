@@ -53,7 +53,7 @@ services:
       - atlas_pgdata:/var/lib/postgresql/data
     networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${ATLAS_DB_USER} -d ${ATLAS_DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U ${ATLAS_DB_USER:-atlas} -d ${ATLAS_DB_NAME:-atlas}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -67,6 +67,7 @@ services:
     entrypoint: ["pg_dump"]
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+      PGSSLMODE: ${ATLAS_PGSSLMODE:-require}
     networks: [backend]
 
   db-restore:
@@ -123,9 +124,6 @@ services:
       - atlas_parquet_cache:/data/cache
       - atlas_duckdb_tmp:/data/duckdb-tmp
     networks: [backend]
-    depends_on:
-      db:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
       interval: 15s
@@ -208,8 +206,6 @@ services:
       - atlas_ingestion_files:/data/uploads
     networks: [backend]
     depends_on:
-      db:
-        condition: service_healthy
       engine:
         condition: service_healthy
       migrate:
