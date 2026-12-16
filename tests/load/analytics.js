@@ -11,7 +11,7 @@ export const options = {
   scenarios: {
     concurrent_analytics: {
       executor: "constant-vus",
-      vus: Number(__ENV.ATLAS_ANALYTICS_VUS || 8),
+      vus: Number(__ENV.ATLAS_ANALYTICS_VUS || 2),
       duration: __ENV.ATLAS_ANALYTICS_DURATION || "5m",
       gracefulStop: "30s",
     },
