@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { readFileSync } from 'node:fs';
 import { config } from './config.js';
 
 const { Pool } = pg;
@@ -7,7 +8,12 @@ export const pool = new Pool({
   max: 12,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
-  ssl: config.databaseSsl ? { rejectUnauthorized: true } : undefined
+  ssl: config.databaseSsl
+    ? {
+        rejectUnauthorized: true,
+        ...(config.databaseSslRootCert ? { ca: readFileSync(config.databaseSslRootCert, 'utf8') } : {})
+      }
+    : undefined
 });
 
 pool.on('error', (error) => {
