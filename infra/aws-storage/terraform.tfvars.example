@@ -8,3 +8,4 @@ tags = {
   Environment = "production"
   ManagedBy   = "Terraform"
 }
+backup_prefix = "atlas-backups"
