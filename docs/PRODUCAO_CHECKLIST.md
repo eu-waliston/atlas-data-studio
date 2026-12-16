@@ -4,7 +4,7 @@ Este documento distingue recursos implementados no repositório de atividades qu
 
 ## 1. Deploy e segredos
 
-- Use `docker-compose.prod.yml`; o serviço SeaweedFS só inicia no perfil `local-storage` destinado a desenvolvimento/homologação.
+- Use `docker-compose.prod.yml`; por padrão ele espera PostgreSQL gerenciado com PITR e S3 externo. O PostgreSQL embutido só inicia no perfil `local-db` e SeaweedFS só no perfil `local-storage`, ambos destinados a desenvolvimento/homologação.
 - Use um S3 externo com buckets primary/DR provisionados via `infra/aws-storage`.
 - Configure os segredos por secret manager, IAM Role ou ambiente protegido. Não versione `.env.production`.
 - Coloque Nginx atrás de Caddy/Ingress/WAF TLS; configure domínio, certificados, HSTS e origem HTTPS exata.
@@ -60,7 +60,7 @@ Este documento distingue recursos implementados no repositório de atividades qu
 
 - O backup externo usa pg_dump lógico e staging, criptografa com age e envia para o bucket DR. Mantenha a chave privada age fora do host/repositório.
 - Parquet/raw/export permanecem no S3 primary/DR por versioning/CRR, sujeitos à política de retenção.
-- O dump lógico periódico, sozinho, **não** garante RPO de 15 minutos. Para essa meta, configurar PostgreSQL PITR/WAL archiving ou serviço gerenciado.
+- O dump lógico periódico, sozinho, **não** garante RPO de 15 minutos. Configure PostgreSQL gerenciado com PITR/WAL archiving e monitore o atraso do último WAL arquivado.
 - Objetivos propostos para o ensaio (não SLA): RPO ≤15 min para DB/storage, RTO ≤4h para aplicação. Registrar medições reais e aprovar formalmente antes de assumir compromissos.
 - Praticar restore e rollback; usar imagem por commit SHA, plano de migração compatível e change approval. Não aplicar down-migration automaticamente.
 
