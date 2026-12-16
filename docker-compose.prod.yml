@@ -202,7 +202,6 @@ services:
     command: ["node", "dist/ingestion-worker.js"]
     environment:
       NODE_ENV: production
-      NODE_ENV: production
       DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
       DATABASE_SSL: ${ATLAS_DATABASE_SSL:-false}
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
