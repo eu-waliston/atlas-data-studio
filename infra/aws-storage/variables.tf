@@ -23,3 +23,9 @@ variable "tags" {
   default     = {}
   description = "Resource tags."
 }
+
+variable "backup_prefix" {
+  type        = string
+  default     = "atlas-backups"
+  description = "Prefix where encrypted database/staging backups are written in the DR bucket."
+}
