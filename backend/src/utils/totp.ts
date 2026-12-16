@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHash,
   createHmac,
   randomBytes,
   timingSafeEqual
@@ -58,15 +59,27 @@ export function generateTotp(secret: string, timestamp = Date.now()): string {
   return String(binary % 1_000_000).padStart(6, '0');
 }
 
-export function verifyTotp(secret: string, code: string, timestamp = Date.now(), window = 1): boolean {
-  const candidate = code.replace(/\s|-/g, '');
-  if (!/^\d{6}$/.test(candidate)) return false;
+export function matchTotpStep(
+  secret: string,
+  code: string,
+  timestamp = Date.now(),
+  window = 1
+): number | null {
+  const candidate = code.replace(/\\s|-/g, '');
+  if (!/^\\d{6}$/.test(candidate)) return null;
   const supplied = Buffer.from(candidate);
-  for (let step = -window; step <= window; step += 1) {
-    const expected = Buffer.from(generateTotp(secret, timestamp + step * 30_000));
-    if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) return true;
+  const currentStep = Math.floor(timestamp / 1000 / 30);
+  for (let offset = -window; offset <= window; offset += 1) {
+    const step = currentStep + offset;
+    if (step < 0) continue;
+    const expected = Buffer.from(generateTotp(secret, step * 30_000));
+    if (supplied.length === expected.length && timingSafeEqual(supplied, expected)) return step;
   }
-  return false;
+  return null;
+}
+
+export function verifyTotp(secret: string, code: string, timestamp = Date.now(), window = 1): boolean {
+  return matchTotpStep(secret, code, timestamp, window) !== null;
 }
 
 export function encryptTotpSecret(secret: string, keyHex: string): string {
@@ -95,11 +108,11 @@ export function decryptTotpSecret(value: string, keyHex: string): string {
 
 export function createRecoveryCodes(count = 8): string[] {
   return Array.from({ length: count }, () => {
-    const value = randomBytes(6).toString('hex').toUpperCase();
+    const value = randomBytes(16).toString('hex').toUpperCase();
     return value.match(/.{1,4}/g)?.join('-') ?? value;
   });
 }
 
 export function hashRecoveryCode(code: string): string {
-  return createHmac('sha256', 'atlas-mfa-recovery-v1').update(code.replace(/[^a-f0-9]/gi, '').toUpperCase()).digest('hex');
+  return createHash('sha256').update(code.replace(/[^a-f0-9]/gi, '').toUpperCase()).digest('hex');
 }
