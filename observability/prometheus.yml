@@ -33,6 +33,10 @@ scrape_configs:
     static_configs:
       - targets: ["worker-export:9100"]
 
+  - job_name: atlas-worker-benchmark
+    static_configs:
+      - targets: ["worker-benchmark:9100"]
+
   - job_name: atlas-worker-maintenance
     static_configs:
       - targets: ["worker-maintenance:9100"]
