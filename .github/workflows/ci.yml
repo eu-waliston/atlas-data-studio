@@ -73,6 +73,9 @@ jobs:
       ATLAS_S3_ENDPOINT: http://object-storage:8333
       ATLAS_S3_REGION: us-east-1
       ATLAS_S3_BUCKET: atlas-data
+      ATLAS_S3_DR_BUCKET: ""
+      ATLAS_S3_DR_REGION: ""
+      ATLAS_S3_VERSIONED_STORAGE: "false"
       ATLAS_S3_ACCESS_KEY: ci-atlas-access-key
       ATLAS_S3_SECRET_KEY: ci-atlas-secret-key-1234567890123456
       ATLAS_STORAGE_ADMIN_PASSWORD: ci-storage-admin-password-123456
