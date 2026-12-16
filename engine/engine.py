@@ -32,13 +32,15 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 ENGINE_API_KEY = os.environ["ENGINE_API_KEY"]
 NODE_ENV = os.getenv("NODE_ENV", "development")
 if NODE_ENV == "production":
-    missing = [name for name in ("S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY") if not os.getenv(name)]
+    missing = [name for name in ("S3_BUCKET",) if not os.getenv(name)]
     if missing:
         raise RuntimeError("Missing production storage configuration: " + ", ".join(missing))
 S3_ENDPOINT = os.getenv("S3_ENDPOINT") or None
 S3_BUCKET = os.getenv("S3_BUCKET", "atlas-data")
-S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "atlas-s3-access")
-S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "atlas-s3-secret-change-me")
+S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY") or None
+S3_SECRET_KEY = os.getenv("S3_SECRET_KEY") or None
+if bool(S3_ACCESS_KEY) != bool(S3_SECRET_KEY):
+    raise RuntimeError("S3_ACCESS_KEY and S3_SECRET_KEY must be set together, or both left empty when using an IAM role.")
 STAGING_DIR = Path(os.getenv("STAGING_DIR", "/data/uploads"))
 MAX_ROWS = int(os.getenv("MAX_ASYNC_DATASET_ROWS", "2000000"))
 WORKER_POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "1.5"))
