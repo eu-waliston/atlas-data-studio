@@ -1,0 +1,20 @@
+# Run Caddy on the edge host. Atlas Nginx remains bound to ATLAS_WEB_PORT.
+# Replace the hostname and email through your deployment configuration.
+{
+  email ops@example.com
+}
+
+atlas.example.com {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    X-Frame-Options "DENY"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    -Server
+  }
+
+  reverse_proxy 127.0.0.1:8080
+}
