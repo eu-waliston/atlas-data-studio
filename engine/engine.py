@@ -960,7 +960,8 @@ def assert_object_replication_completed(key: str):
             except Exception as error:
                 raise RuntimeError(f"Could not confirm replication for {key} version {version.get('VersionId')}: {error}") from error
             status = head.get("ReplicationStatus")
-            if status != "COMPLETED":
+            # A REPLICA version is already present because CRR created it from the other region.
+            if status not in ("COMPLETED", "REPLICA"):
                 raise RuntimeError(
                     f"Object {key} version {version.get('VersionId')} is not replicated yet "
                     f"(status={status or 'unknown'}); deletion will retry."
