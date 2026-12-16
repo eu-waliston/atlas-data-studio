@@ -9,7 +9,8 @@ const migrations = [
   '002_dataset_versions.sql',
   '003_ingestion_jobs.sql',
   '004_analytics_storage.sql',
-  '005_production_reliability.sql'
+  '005_production_reliability.sql',
+  '006_enterprise_controls.sql'
 ];
 
 try {
