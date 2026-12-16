@@ -25,6 +25,7 @@ x-engine-worker: &engine-worker
   volumes:
     - atlas_ingestion_files:/data/uploads
     - atlas_parquet_cache:/data/cache
+    - atlas_duckdb_tmp:/data/duckdb-tmp
   depends_on:
     db:
       condition: service_healthy
@@ -104,6 +105,7 @@ services:
       <<: *engine-environment
     volumes:
       - atlas_parquet_cache:/data/cache
+      - atlas_duckdb_tmp:/data/duckdb-tmp
     networks: [backend]
     depends_on:
       db:
@@ -142,11 +144,20 @@ services:
       WORKER_NAME: export
       METRICS_PORT: 9100
 
-  worker-maintenance:
+  worker-benchmark:
     <<: *engine-worker
     environment:
       <<: *engine-environment
       JOB_TYPES: benchmark
+      PROCESS_STORAGE_DELETIONS: "false"
+      WORKER_NAME: benchmark
+      METRICS_PORT: 9100
+
+  worker-maintenance:
+    <<: *engine-worker
+    environment:
+      <<: *engine-environment
+      JOB_TYPES: ""
       PROCESS_STORAGE_DELETIONS: "true"
       WORKER_NAME: maintenance
       METRICS_PORT: 9100
@@ -302,6 +313,7 @@ volumes:
   atlas_ingestion_files:
   atlas_object_data:
   atlas_parquet_cache:
+  atlas_duckdb_tmp:
   atlas_prometheus_data:
   atlas_alertmanager_data:
   atlas_alertmanager_config:
