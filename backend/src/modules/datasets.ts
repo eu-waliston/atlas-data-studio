@@ -313,6 +313,29 @@ datasetRouter.get('/:datasetId/export.csv', asyncRoute(async (req: AuthRequest, 
   res.send('\uFEFF' + lines.join('\r\n'));
 }));
 
+datasetRouter.get('/:datasetId/quarantine', asyncRoute(async (req: AuthRequest, res) => {
+  const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
+  await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'analyst');
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 50)));
+  const [count, rows] = await Promise.all([
+    query<{ count: string }>(
+      'SELECT COUNT(*)::text AS count FROM dataset_quarantine_rows WHERE dataset_id=$1',
+      [dataset.id]
+    ),
+    query(
+      'SELECT source_row_number,reason,raw_record,created_at FROM dataset_quarantine_rows ' +
+      'WHERE dataset_id=$1 ORDER BY source_row_number ASC LIMIT $2',
+      [dataset.id, limit]
+    )
+  ]);
+  res.json({
+    datasetId: dataset.id,
+    quarantinedRows: Number(count.rows[0]?.count ?? 0),
+    limit,
+    rows: rows.rows
+  });
+}));
+
 datasetRouter.delete('/:datasetId', asyncRoute(async (req: AuthRequest, res) => {
   const dataset = await loadDataset(req.user!.id, String(req.params.datasetId));
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'admin');
