@@ -1,7 +1,7 @@
 x-postgres-ca-volume: &postgres-ca-volume ${ATLAS_DATABASE_SSL_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/secrets/atlas-pg-ca.crt:ro
 
 x-engine-environment: &engine-environment
-  NODE_ENV: production
+  NODE_ENV: ${ATLAS_RUNTIME_ENV:-production}
   DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
   DATABASE_SSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
   DATABASE_SSLROOTCERT: /run/secrets/atlas-pg-ca.crt
