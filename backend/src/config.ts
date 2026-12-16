@@ -52,7 +52,7 @@ export const config = {
   apiRateLimitMax,
   mfaEncryptionKey,
   oidcEnabled: oidcConfigured,
-  oidcIssuer: oidcIssuer.replace(/\/$/, ''),
+  oidcIssuer,
   oidcClientId,
   oidcClientSecret,
   oidcRedirectUri,
