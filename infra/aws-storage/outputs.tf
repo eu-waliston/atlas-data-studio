@@ -34,3 +34,23 @@ output "application_storage_policy_arn" {
   value       = aws_iam_policy.application_storage.arn
   description = "Attach this policy to the Atlas API and analytics worker task role."
 }
+
+output "backup_reader_policy_arn" {
+  value       = aws_iam_policy.backup_reader.arn
+  description = "Attach this read-only policy to the role used by scripts/restore-production.sh."
+}
+
+output "replication_alert_topic_primary_arn" {
+  value       = aws_sns_topic.replication_alerts_primary.arn
+  description = "SNS topic for primary-region replication failure alarms."
+}
+
+output "replication_alert_topic_dr_arn" {
+  value       = aws_sns_topic.replication_alerts_dr.arn
+  description = "SNS topic for DR-region replication latency/failure alarms."
+}
+
+output "replication_dr_role_arn" {
+  value       = aws_iam_role.replication_dr.arn
+  description = "S3 service role for reverse replication during DR failover."
+}
