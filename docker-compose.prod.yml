@@ -31,8 +31,6 @@ x-engine-worker: &engine-worker
     - atlas_parquet_cache:/data/cache
     - atlas_duckdb_tmp:/data/duckdb-tmp
   depends_on:
-    db:
-      condition: service_healthy
     migrate:
       condition: service_completed_successfully
   healthcheck:
@@ -45,11 +43,12 @@ x-engine-worker: &engine-worker
 services:
   db:
     image: postgres:17-alpine
+    profiles: ["local-db"]
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${ATLAS_DB_NAME:?Set ATLAS_DB_NAME}
-      POSTGRES_USER: ${ATLAS_DB_USER:?Set ATLAS_DB_USER}
-      POSTGRES_PASSWORD: ${ATLAS_DB_PASSWORD:?Set ATLAS_DB_PASSWORD}
+      POSTGRES_DB: ${ATLAS_DB_NAME:-atlas}
+      POSTGRES_USER: ${ATLAS_DB_USER:-atlas}
+      POSTGRES_PASSWORD: ${ATLAS_DB_PASSWORD:-local-db-only-change-me}
     volumes:
       - atlas_pgdata:/var/lib/postgresql/data
     networks: [backend]
@@ -62,6 +61,22 @@ services:
 
   # Optional single-node local storage for development/homologation only.
   # Production should use an externally managed S3 bucket with versioning and replication.
+  db-dump:
+    image: postgres:17-alpine
+    profiles: ["operations"]
+    entrypoint: ["pg_dump"]
+    environment:
+      ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+    networks: [backend]
+
+  db-restore:
+    image: postgres:17-alpine
+    profiles: ["operations"]
+    entrypoint: ["pg_restore"]
+    environment:
+      ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+    networks: [backend]
+
   object-storage:
     image: chrislusf/seaweedfs:4.57
     profiles: ["local-storage"]
@@ -96,9 +111,6 @@ services:
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
     networks: [backend]
-    depends_on:
-      db:
-        condition: service_healthy
 
   engine:
     build:
@@ -241,7 +253,7 @@ services:
       dockerfile: Dockerfile.prod
     restart: unless-stopped
     ports:
-      - "${ATLAS_WEB_PORT:-8080}:8080"
+      - "127.0.0.1:${ATLAS_WEB_PORT:-8080}:8080"
     networks: [frontend, backend]
     depends_on:
       api:
@@ -271,7 +283,7 @@ services:
     restart: "no"
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - apk add --no-cache gettext >/dev/null && envsubst '$ATLAS_ALERT_WEBHOOK_URL $ATLAS_ALERT_WEBHOOK_TOKEN' < /template/alertmanager.yml.tmpl > /config/alertmanager.yml
+      - apk add --no-cache gettext >/dev/null && envsubst < /template/alertmanager.yml.tmpl > /config/alertmanager.yml
     environment:
       ATLAS_ALERT_WEBHOOK_URL: ${ATLAS_ALERT_WEBHOOK_URL:?Set ATLAS_ALERT_WEBHOOK_URL}
       ATLAS_ALERT_WEBHOOK_TOKEN: ${ATLAS_ALERT_WEBHOOK_TOKEN:?Set ATLAS_ALERT_WEBHOOK_TOKEN}
@@ -326,4 +338,3 @@ volumes:
 networks:
   frontend:
   backend:
-    internal: true
