@@ -110,6 +110,7 @@ services:
     volumes:
       - atlas_ingestion_files:/data/uploads
       - atlas_parquet_cache:/data/cache
+      - atlas_duckdb_tmp:/data/duckdb-tmp
     depends_on:
       db:
         condition: service_healthy
@@ -144,6 +145,7 @@ services:
     volumes:
       - atlas_ingestion_files:/data/uploads
       - atlas_parquet_cache:/data/cache
+      - atlas_duckdb_tmp:/data/duckdb-tmp
     depends_on:
       db:
         condition: service_healthy
@@ -170,3 +172,4 @@ volumes:
   atlas_ingestion_files:
   atlas_object_data:
   atlas_parquet_cache:
+  atlas_duckdb_tmp:
