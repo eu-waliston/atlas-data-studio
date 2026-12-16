@@ -9,10 +9,14 @@
     "start": "node dist/server.js",
     "db:migrate": "tsx src/db-migrate.ts",
     "worker:ingestion": "tsx src/ingestion-worker.ts",
+    "worker:processing": "tsx src/processing-worker.ts",
+    "benchmark:duckdb": "tsx scripts/benchmark-duckdb.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test src/utils/data.test.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.900.0",
+    "@duckdb/node-api": "^2.0.1",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
