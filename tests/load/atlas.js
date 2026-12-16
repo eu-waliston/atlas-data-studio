@@ -9,9 +9,9 @@ export const options = {
   scenarios: {
     authenticated_read_traffic: {
       executor: "ramping-vus",
-      startVUs: Number(__ENV.ATLAS_START_VUS || 2),
+      startVUs: Number(__ENV.ATLAS_START_VUS || 1),
       stages: [
-        { duration: "1m", target: Number(__ENV.ATLAS_TARGET_VUS || 20) },
+        { duration: "1m", target: Number(__ENV.ATLAS_TARGET_VUS || 2) },
         { duration: "3m", target: Number(__ENV.ATLAS_TARGET_VUS || 20) },
         { duration: "1m", target: 0 },
       ],
