@@ -25,11 +25,11 @@ services:
     ports: ["127.0.0.1:9000:9000","127.0.0.1:9001:9001"]
     volumes: [atlas_object_data:/data]
     healthcheck:
-      test: ["CMD","mc","ready","local"]
+      test: ["CMD","silo","healthcheck","ready"]
       interval: 10s
       timeout: 5s
       retries: 15
-      start_period: 10s
+      start_period: 30s
   api:
     build: ./backend
     container_name: atlas-api
