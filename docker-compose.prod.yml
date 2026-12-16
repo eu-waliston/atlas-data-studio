@@ -1,6 +1,10 @@
+x-postgres-ca-volume: &postgres-ca-volume ${ATLAS_DATABASE_SSL_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/secrets/atlas-pg-ca.crt:ro
+
 x-engine-environment: &engine-environment
   NODE_ENV: production
   DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+  DATABASE_SSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
+  DATABASE_SSLROOTCERT: /run/secrets/atlas-pg-ca.crt
   ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
   S3_ENDPOINT: ${ATLAS_S3_ENDPOINT:-}
   S3_REGION: ${ATLAS_S3_REGION:-us-east-1}
@@ -67,7 +71,8 @@ services:
     entrypoint: ["pg_dump"]
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      PGSSLMODE: ${ATLAS_PGSSLMODE:-require}
+      PGSSLMODE: ${ATLAS_PGSSLMODE:-verify-full}
+      PGSSLROOTCERT: /run/secrets/atlas-pg-ca.crt
     networks: [backend]
 
   db-restore:
@@ -104,7 +109,8 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-false}
+      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-true}
+      DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
       ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
       COOKIE_SECURE: "true"
@@ -126,6 +132,7 @@ services:
     volumes:
       - atlas_parquet_cache:/data/cache
       - atlas_duckdb_tmp:/data/duckdb-tmp
+      - *postgres-ca-volume
     networks: [backend]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
@@ -188,7 +195,8 @@ services:
       NODE_ENV: production
       PORT: 4000
       DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
-      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-false}
+      DATABASE_SSL: ${ATLAS_DATABASE_SSL:-true}
+      DATABASE_SSL_ROOT_CERT: /run/secrets/atlas-pg-ca.crt
       JWT_SECRET: ${ATLAS_JWT_SECRET:?Set ATLAS_JWT_SECRET}
       ENGINE_URL: http://engine:8080
       ENGINE_API_KEY: ${ATLAS_ENGINE_API_KEY:?Set ATLAS_ENGINE_API_KEY}
