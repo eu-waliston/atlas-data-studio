@@ -15,6 +15,7 @@ import { jobsRouter } from './modules/jobs.js';
 import { dashboardRouter } from './modules/dashboards.js';
 import { coreRouter } from './modules/core.js';
 import { HttpError } from './utils/http.js';
+import { registry, observeRequest, refreshOperationalMetrics } from './metrics.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -29,6 +30,15 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'atlas-api' });
 });
 
+app.get('/metrics', async (_req, res) => {
+  res.setHeader('Content-Type', registry.contentType);
+  res.send(await registry.metrics());
+});
+
+const metricsRefresh = setInterval(() => { void refreshOperationalMetrics(); }, 15_000);
+metricsRefresh.unref();
+void refreshOperationalMetrics();
+
 app.get('/readyz', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
@@ -41,11 +51,12 @@ app.get('/readyz', async (_req, res) => {
 });
 
 app.use((req, res, next) => {
-  const startedAt = Date.now();
+  const startedAt = process.hrtime.bigint();
   res.on('finish', () => {
+    observeRequest(req, res, startedAt);
     console.log(JSON.stringify({
       level: 'info', event: 'http.request', method: req.method, path: req.path,
-      status: res.statusCode, durationMs: Date.now() - startedAt
+      status: res.statusCode, durationMs: Number(process.hrtime.bigint() - startedAt) / 1_000_000
     }));
   });
   next();
