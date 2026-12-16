@@ -132,6 +132,31 @@ resource "aws_iam_role_policy" "replication" {
   policy = data.aws_iam_policy_document.replication.json
 }
 
+data "aws_iam_policy_document" "application_storage" {
+  statement {
+    sid       = "BucketReadAndList"
+    actions   = ["s3:GetBucketLocation", "s3:ListBucket"]
+    resources = [aws_s3_bucket.primary.arn]
+  }
+  statement {
+    sid = "DatasetObjectLifecycle"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:AbortMultipartUpload"
+    ]
+    resources = ["${aws_s3_bucket.primary.arn}/*"]
+  }
+}
+
+resource "aws_iam_policy" "application_storage" {
+  name        = "atlas-application-object-storage"
+  description = "Read/write/delete permissions for application objects in the primary Atlas bucket."
+  policy      = data.aws_iam_policy_document.application_storage.json
+  tags        = var.tags
+}
+
 data "aws_iam_policy_document" "backup_writer" {
   statement {
     sid       = "ListBackupPrefix"
