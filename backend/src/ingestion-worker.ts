@@ -1,5 +1,9 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
+import { once } from 'node:events';
+import { finished } from 'node:stream/promises';
+import { csvToParquet } from './duckdb.js';
+import { uploadObjectFromFile } from './storage.js';
 import { parse as parseCsv } from 'csv-parse';
 import { config } from './config.js';
 import { pool, query } from './db.js';
@@ -19,6 +23,12 @@ type IngestionJob = {
 type NormalizedColumn = { key: string; label: string };
 
 let shuttingDown = false;
+const MAX_JSONB_ROWS = 50_000;
+
+function csvCell(value: unknown) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return '"' + text.replace(/"/g, '""') + '"';
+}
 process.once('SIGTERM', () => { shuttingDown = true; });
 process.once('SIGINT', () => { shuttingDown = true; });
 
@@ -72,6 +82,11 @@ async function processJob(job: IngestionJob) {
   let datasetId: string | null = job.dataset_id;
   let processedRows = 0;
   let heartbeat: NodeJS.Timeout | undefined;
+  const normalizedCsvPath = job.file_path + '.normalized.csv';
+  const parquetPath = job.file_path + '.parquet';
+  const normalizedStream = createWriteStream(normalizedCsvPath, { encoding: 'utf8' });
+  let normalizedStreamFinished = false;
+  let useJsonbStorage = true;
 
   try {
     // A recuperação recomeça do arquivo original para não duplicar registros.
@@ -100,9 +115,14 @@ async function processJob(job: IngestionJob) {
       if (!rows.length) return;
       if (!datasetId) throw new Error('Dataset não inicializado para persistência.');
 
+      if (useJsonbStorage && processedRows + rows.length > MAX_JSONB_ROWS) {
+        await query('DELETE FROM dataset_rows WHERE dataset_id=$1 AND version_number=$2', [datasetId, 1]);
+        useJsonbStorage = false;
+      }
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        if (useJsonbStorage) {
         for (let start = 0; start < rows.length; start += 250) {
           const batch = rows.slice(start, start + 250);
           const values: unknown[] = [];
@@ -115,6 +135,7 @@ async function processJob(job: IngestionJob) {
             'INSERT INTO dataset_rows(dataset_id,version_number,row_index,data) VALUES ' + placeholders.join(','),
             values
           );
+        }
         }
 
         processedRows += rows.length;
@@ -165,6 +186,7 @@ async function processJob(job: IngestionJob) {
       columns: (headers: string[]) => {
         const used = new Set<string>();
         normalizedColumns = headers.map((header, index) => normalizeHeader(header, index, used));
+        normalizedStream.write(normalizedColumns.map((column) => csvCell(column.key)).join(',') + '\n');
         return normalizedColumns.map((column) => column.key);
       },
       skip_empty_lines: true,
@@ -175,6 +197,9 @@ async function processJob(job: IngestionJob) {
 
     for await (const record of parser as AsyncIterable<Record<string, unknown>>) {
       const row = normalizeRow(record, normalizedColumns);
+      if (!normalizedStream.write(normalizedColumns.map((column) => csvCell(row[column.key])).join(',') + '\n')) {
+        await once(normalizedStream, 'drain');
+      }
       totalRows += 1;
       if (totalRows > config.maxAsyncDatasetRows) {
         throw new Error('O arquivo ultrapassou o limite de ' + config.maxAsyncDatasetRows.toLocaleString('pt-BR') + ' linhas.');
@@ -189,6 +214,10 @@ async function processJob(job: IngestionJob) {
       }
     }
 
+    normalizedStream.end();
+    await finished(normalizedStream);
+    normalizedStreamFinished = true;
+
     if (!totalRows) throw new Error('O arquivo CSV não contém linhas de dados.');
     if (!initialized) await initializeDataset();
     if (pendingRows.length) await flushRows(pendingRows.splice(0, pendingRows.length));
@@ -202,6 +231,18 @@ async function processJob(job: IngestionJob) {
       'UPDATE dataset_versions SET row_count=$2,columns=$3::jsonb WHERE dataset_id=$1 AND version_number=1',
       [datasetId, processedRows, JSON.stringify(datasetColumns)]
     );
+    const objectPrefix = 'workspaces/' + job.workspace_id + '/datasets/' + datasetId + '/versions/1';
+    const rawObjectKey = objectPrefix + '/source.csv';
+    const parquetObjectKey = objectPrefix + '/data.parquet';
+    await uploadObjectFromFile(job.file_path, rawObjectKey, 'text/csv; charset=utf-8');
+    await csvToParquet(normalizedCsvPath, parquetPath, ',', datasetColumns);
+    await uploadObjectFromFile(parquetPath, parquetObjectKey, 'application/vnd.apache.parquet');
+    await query(
+      'UPDATE dataset_versions SET raw_object_key=$3,storage_object_key=$4,storage_format=$5 WHERE dataset_id=$1 AND version_number=$2',
+      [datasetId, 1, rawObjectKey, parquetObjectKey, 'parquet']
+    );
+    await unlink(parquetPath).catch(() => undefined);
+
     await audit({
       workspaceId: job.workspace_id,
       actorId: job.requested_by,
@@ -231,7 +272,13 @@ async function processJob(job: IngestionJob) {
     console.error('Ingestion job ' + job.id + ' failed:', error);
   } finally {
     if (heartbeat) clearInterval(heartbeat);
+    if (!normalizedStreamFinished) {
+      normalizedStream.end();
+      await finished(normalizedStream).catch(() => undefined);
+    }
     await unlink(job.file_path).catch(() => undefined);
+    await unlink(normalizedCsvPath).catch(() => undefined);
+    await unlink(parquetPath).catch(() => undefined);
   }
 }
 
