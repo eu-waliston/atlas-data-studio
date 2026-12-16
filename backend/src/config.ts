@@ -12,11 +12,19 @@ if (isProduction && !cookieSecure) throw new Error('COOKIE_SECURE=true is requir
 
 const maxUploadMb = Number(process.env.MAX_UPLOAD_MB ?? 20);
 const maxDatasetRows = Number(process.env.MAX_DATASET_ROWS ?? 50000);
+const maxAsyncUploadMb = Number(process.env.MAX_ASYNC_UPLOAD_MB ?? 512);
+const maxAsyncDatasetRows = Number(process.env.MAX_ASYNC_DATASET_ROWS ?? 2000000);
 if (!Number.isFinite(maxUploadMb) || maxUploadMb < 1 || maxUploadMb > 100) {
   throw new Error('MAX_UPLOAD_MB must be between 1 and 100.');
 }
 if (!Number.isInteger(maxDatasetRows) || maxDatasetRows < 1 || maxDatasetRows > 500000) {
   throw new Error('MAX_DATASET_ROWS must be between 1 and 500000.');
+}
+if (!Number.isFinite(maxAsyncUploadMb) || maxAsyncUploadMb < 1 || maxAsyncUploadMb > 2048) {
+  throw new Error('MAX_ASYNC_UPLOAD_MB must be between 1 and 2048.');
+}
+if (!Number.isInteger(maxAsyncDatasetRows) || maxAsyncDatasetRows < 1 || maxAsyncDatasetRows > 2000000) {
+  throw new Error('MAX_ASYNC_DATASET_ROWS must be between 1 and 2000000.');
 }
 
 export const config = {
@@ -27,5 +35,8 @@ export const config = {
   cookieSecure,
   frontendOrigin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:5173',
   maxUploadBytes: maxUploadMb * 1024 * 1024,
-  maxDatasetRows
+  maxDatasetRows,
+  maxAsyncUploadBytes: maxAsyncUploadMb * 1024 * 1024,
+  maxAsyncDatasetRows,
+  uploadDir: process.env.UPLOAD_DIR ?? './data/uploads'
 };

@@ -12,6 +12,7 @@ import { coerceValue, inferColumn, normalizeHeader, profileRows, type DataRow } 
 import type { AuthRequest, DatasetColumn } from '../types.js';
 
 export const datasetRouter = Router();
+const MAX_IN_MEMORY_ROWS = 50_000;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadBytes, files: 1 } });
 
 async function loadDataset(userId: string, datasetId: string) {
@@ -172,13 +173,14 @@ datasetRouter.get('/:datasetId/rows', asyncRoute(async (req: AuthRequest, res) =
 
 datasetRouter.get('/:datasetId/profile', asyncRoute(async (req: AuthRequest, res) => {
   const dataset = await loadDataset(req.user!.id, req.params.datasetId);
-  const rows = await getRows(dataset.id, dataset.current_version);
-  res.json({ profile: profileRows(rows, dataset.columns as DatasetColumn[]), sampleSize: rows.length, rowCount: dataset.row_count });
+  const rows = await getRows(dataset.id, dataset.current_version, MAX_IN_MEMORY_ROWS);
+  res.json({ profile: profileRows(rows, dataset.columns as DatasetColumn[]), sampleSize: rows.length, rowCount: dataset.row_count, sampled: rows.length < Number(dataset.row_count) });
 }));
 
 datasetRouter.post('/:datasetId/transform', asyncRoute(async (req: AuthRequest, res) => {
   const dataset = await loadDataset(req.user!.id, req.params.datasetId);
   await assertWorkspaceAccess(req.user!.id, dataset.workspace_id, 'analyst');
+  if (Number(dataset.row_count) > MAX_IN_MEMORY_ROWS) throw new HttpError(413, 'Transformações em memória estão limitadas a 50 mil linhas. Aplique transformações assíncronas em uma próxima versão.');
   const operationSchema = z.discriminatedUnion('type', [
     z.object({ type: z.literal('rename'), from: z.string().min(1), to: z.string().min(1).max(80) }),
     z.object({ type: z.literal('drop'), column: z.string().min(1) }),
@@ -281,6 +283,7 @@ datasetRouter.post('/:datasetId/versions/:versionNumber/restore', asyncRoute(asy
 
 datasetRouter.get('/:datasetId/export.csv', asyncRoute(async (req: AuthRequest, res) => {
   const dataset = await loadDataset(req.user!.id, req.params.datasetId);
+  if (Number(dataset.row_count) > MAX_IN_MEMORY_ROWS) throw new HttpError(413, 'A exportação síncrona está limitada a 50 mil linhas. Exportação em streaming será adicionada em uma próxima etapa.');
   const rows = await getRows(dataset.id, dataset.current_version);
   const columns = dataset.columns as DatasetColumn[];
   const quote = (value: unknown) => {

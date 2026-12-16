@@ -9,6 +9,7 @@ import { authenticate } from './middleware/auth.js';
 import { authRouter } from './modules/auth.js';
 import { workspaceRouter } from './modules/workspaces.js';
 import { datasetRouter } from './modules/datasets.js';
+import { ingestionRouter } from './modules/ingestion.js';
 import { analyticsRouter } from './modules/analytics.js';
 import { dashboardRouter } from './modules/dashboards.js';
 import { coreRouter } from './modules/core.js';
@@ -31,21 +32,22 @@ app.use('/api/v1/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standar
 app.use('/api/v1', authenticate);
 app.use('/api/v1/workspaces', workspaceRouter);
 app.use('/api/v1/datasets', datasetRouter);
+app.use('/api/v1/ingestion', ingestionRouter);
 app.use('/api/v1/queries', analyticsRouter);
 app.use('/api/v1/dashboards', dashboardRouter);
 app.use('/api/v1', coreRouter);
 
-app.use((req, res) => res.status(404).json({ error: { message: `Rota não encontrada: ${req.method} ${req.path}`, code: 'NOT_FOUND' } }));
+app.use((req, res) => res.status(404).json({ error: { message: 'Rota não encontrada: ' + req.method + ' ' + req.path, code: 'NOT_FOUND' } }));
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (error instanceof HttpError) return res.status(error.status).json({ error: { message: error.message, code: error.code } });
   if (error && typeof error === 'object' && 'code' in error && (error as any).code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json({ error: { message: `Arquivo excede o limite de ${config.maxUploadBytes / 1024 / 1024} MB.`, code: 'FILE_TOO_LARGE' } });
+    return res.status(413).json({ error: { message: 'Arquivo excede o limite máximo de upload configurado.', code: 'FILE_TOO_LARGE' } });
   }
   console.error(error);
   return res.status(500).json({ error: { message: 'Erro interno. Consulte os logs da API.', code: 'INTERNAL_ERROR' } });
 });
 
-const server = app.listen(config.port, () => console.log(`Atlas API running on http://localhost:${config.port}`));
+const server = app.listen(config.port, () => console.log('Atlas API running on http://localhost:' + config.port));
 const shutdown = async () => { server.close(); await pool.end(); process.exit(0); };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
