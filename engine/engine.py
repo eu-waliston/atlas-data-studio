@@ -623,15 +623,18 @@ def process_benchmark(job: dict):
     return {"engine": "DuckDB", "format": "Parquet/ZSTD", "results": results, "note": "Benchmark sintético; resultados variam conforme CPU, RAM e disco do host."}
 
 
-def process_one_job() -> bool:
+def process_one_job(allowed_types: list[str] | None = None) -> bool:
+    job_types = allowed_types or ["materialize", "transform", "export", "benchmark"]
     with db() as conn:
         with conn.transaction():
             job = conn.execute(
                 "SELECT * FROM analytics_jobs "
-                "WHERE (status='queued' AND next_run_at <= NOW()) "
-                "OR (status='processing' AND locked_at < NOW() - INTERVAL '10 minutes') "
+                "WHERE job_type = ANY(%s) AND ("
+                "(status='queued' AND next_run_at <= NOW()) OR "
+                "(status='processing' AND locked_at < NOW() - INTERVAL '10 minutes')) "
                 "ORDER BY CASE WHEN job_type='materialize' THEN 0 ELSE 1 END, created_at ASC "
-                "FOR UPDATE SKIP LOCKED LIMIT 1"
+                "FOR UPDATE SKIP LOCKED LIMIT 1",
+                (job_types,),
             ).fetchone()
             if not job:
                 return False
