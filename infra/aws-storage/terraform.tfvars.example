@@ -1,0 +1,10 @@
+primary_region     = "sa-east-1"
+dr_region          = "us-east-1"
+primary_bucket_name = "replace-with-globally-unique-atlas-primary"
+dr_bucket_name     = "replace-with-globally-unique-atlas-dr"
+
+tags = {
+  Application = "Atlas Data Studio"
+  Environment = "production"
+  ManagedBy   = "Terraform"
+}
