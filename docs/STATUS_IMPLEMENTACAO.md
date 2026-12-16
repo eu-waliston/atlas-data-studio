@@ -1,58 +1,37 @@
 # Status da implementação — Atlas Data Studio
 
-## Entrega atual
+## Implementado na main
 
-MVP funcional de analytics tabular, com autenticação, workspaces, governança básica, dashboards e ingestão CSV assíncrona. Ainda não é uma plataforma enterprise pronta para produção.
+- Autenticação por cookie HTTP-only, workspaces e RBAC.
+- API REST, catálogo, prévia, perfil, transformações, dashboards e auditoria.
+- Ingestão CSV assíncrona em streaming com fila persistida e worker separado.
+- SeaweedFS como Object Storage S3-compatible.
+- Materialização Parquet com ZSTD e metadados/checksum.
+- Engine DuckDB isolada para agregações, correlação, transformações e exportação assíncrona.
+- Jobs analíticos, status consultável e download autenticado de exports.
+- Benchmarks sintéticos e CI de build/testes básicos.
+- Conversões analíticas estritas: valores incompatíveis deixam de ser convertidos silenciosamente para NULL/true.
+- Jobs de transformação/exportação vinculados à versão solicitada e validação otimista de concorrência.
+- Retentativas com backoff exponencial, heartbeat de lease e outbox transacional para exclusão de objetos.
+- Limites de jobs ativos por workspace, limite de benchmark, rate limiting geral, liveness/readiness e logs JSON.
+- Perfil de deploy separado: Compose de produção, imagens runtime não-root, Nginx e configuração via variáveis externas.
+- Scripts iniciais de backup/restauração e checklist operacional.
 
-## Implementado
+## Limitações ainda conhecidas
 
-- Cadastro, login e logout com sessão em cookie HTTP-only.
-- Organizações/workspaces e membros com papéis owner, admin, analyst e viewer.
-- API REST versionada, validação de payloads e autorização por workspace.
-- Importação CSV/TXT por fila persistida no PostgreSQL e worker separado.
-- Parser CSV em streaming, staging em disco compartilhado e gravação de linhas em lotes.
-- Acompanhamento de jobs com estados queued, processing, completed e failed.
-- Recuperação de jobs com lease expirado e remoção do arquivo temporário ao concluir/falhar.
-- Limite configurável do fluxo CSV/TXT (padrão: 512 MB e 2 milhões de linhas).
-- Importação XLS/XLSX pelo fluxo síncrono legado.
-- Catálogo, prévia paginada, perfil de qualidade e estatísticas descritivas.
-- Perfil de qualidade e análises limitados a uma amostra de até 50 mil linhas.
-- Transformações básicas e versionamento imutável para datasets de até 50 mil linhas.
-- Consultas agregadas controladas, filtros e correlação de Pearson.
-- Dashboards persistidos com gráficos e atualização das consultas ao abrir.
-- Exportação CSV para datasets de até 50 mil linhas.
-- Auditoria de operações relevantes e visão geral do workspace.
-- Frontend responsivo com navegação por módulos.
-- Docker Compose com PostgreSQL, API, worker e frontend.
-- Workflow de CI para build/typecheck e testes do backend/frontend.
-
-## Ainda não implementado
-
-- MinIO/S3 ou outro object storage para arquivos brutos.
-- DuckDB/Parquet ou warehouse para armazenamento e consultas analíticas em escala.
-- Transformações, perfilamento completo e exportação em streaming.
-- Conectores a bancos externos, APIs e sincronização incremental/agendada.
-- SQL arbitrário read-only isolado e notebooks efêmeros.
-- Camada semântica completa, catálogo corporativo e linhagem ponta a ponta.
-- Alertas, relatórios agendados e envio por e-mail.
-- Treinamento/registro de modelos ML, inferência e monitoramento de drift.
-- Assistente generativo com consultas rastreáveis.
-- SSO, MFA e fluxos LGPD específicos.
-- Testes abrangentes de integração, autorização multi-tenant e segurança ofensiva.
-
-## Limitações conhecidas
-
-- O volume `atlas_ingestion_files` é staging local compartilhado entre containers; não é object storage.
-- CSV/TXT assíncrono usa fila PostgreSQL com um worker por container nesta configuração.
-- A inferência de tipos é baseada nas primeiras 1.000 linhas do CSV.
-- Perfilamento, agregações e correlação usam no máximo as primeiras 50 mil linhas.
-- Transformações e exportação síncronas recusam datasets acima de 50 mil linhas.
-- XLS/XLSX seguem sendo parseados no processo da API e continuam sujeitos aos limites síncronos.
+- A inferência de colunas no CSV ainda parte das primeiras 1.000 linhas. Valores incompatíveis descobertos depois causam falha visível na materialização; inferência global em duas passagens/quarentena continua pendente.
+- PostgreSQL mantém JSONB além do Parquet, duplicando armazenamento.
+- Consultas baixam Parquet para disco temporário; cache e consulta remota ainda não estão implementados.
+- Tipos de job ainda compartilham um worker analítico; isolamento de workloads é evolução futura.
+- SeaweedFS no Compose é single-node. Para produção crítica, use storage S3 compatível redundante/gerenciado.
+- O backup de volume precisa ser restaurado em ambiente isolado e testado; ele não oferece replicação ou recuperação em outra região por si só.
+- Métricas, alertas, SSO/MFA, pentest, revisão de segurança e políticas LGPD específicas dependem da operação e não são provisionados pelo repositório.
+- Testes de carga e cenários E2E abrangentes precisam ser executados em homologação antes de receber dados reais.
 
 ## Validação
 
-A execução integrada depende do workflow de CI do GitHub e do ambiente Docker do desenvolvedor. Não foi possível executar build integrado, migração contra PostgreSQL real ou benchmark de milhões de linhas neste ambiente de edição; os resultados da Action devem ser consultados antes de considerar o incremento validado.
+O CI cobre build/typecheck, testes unitários TypeScript/Python, sintaxe dos Compose files e um smoke test de inicialização do perfil de produção com verificação de readiness da API, PostgreSQL e engine. Isso não substitui teste de carga, restauração cronometrada nem homologação operacional.
 
-## Próximo marco
+## Estado para produção
 
-Migrar o staging local para MinIO, converter ingestões finalizadas para Parquet e executar perfilamento/consultas via DuckDB. Depois disso, implementar transformação e exportação em jobs, e realizar benchmark com datasets de 100 mil, 500 mil, 1 milhão e 2 milhões de linhas.
+**O incremento melhora a preparação, mas não concede aprovação automática de go-live.** Siga `docs/PRODUCAO_CHECKLIST.md`. Não exponha banco/Object Storage diretamente nem use dados reais antes de validar segredos, TLS, redundância, backup/restore, alertas, testes integrados e capacidade.
