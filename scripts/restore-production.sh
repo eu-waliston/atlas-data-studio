@@ -41,7 +41,7 @@ if [ "${CONFIRM_PRODUCTION_RESTORE:-}" != "RESTORE-$BACKUP_ID" ]; then
   exit 2
 fi
 
-docker compose -f "$COMPOSE_FILE" stop api worker-ingestion worker-materialize worker-transform worker-export worker-maintenance engine web
+docker compose -f "$COMPOSE_FILE" stop api worker-ingestion worker-materialize worker-transform worker-export worker-benchmark worker-maintenance engine web
 docker compose -f "$COMPOSE_FILE" exec -T db sh -c 'pg_restore --clean --if-exists --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$RESTORE_DIR/database.dump"
 
 STAGING_VOLUME="$(docker volume ls -q --filter "label=com.docker.compose.volume=atlas_ingestion_files" --filter "label=com.docker.compose.project=$PROJECT" | head -n 1)"
