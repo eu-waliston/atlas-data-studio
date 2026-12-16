@@ -16,10 +16,11 @@ process.once('SIGINT', () => { stopping = true; });
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function claimJob(): Promise<Job|null> {
+  await query("UPDATE dataset_jobs SET status='failed',error_message='Worker lease expirou após três tentativas.',finished_at=NOW(),locked_at=NULL,updated_at=NOW() WHERE status='processing' AND attempts>=3 AND locked_at < NOW() - INTERVAL '5 minutes'");
   const result = await query<Job>(
     `WITH candidate AS (
       SELECT id FROM dataset_jobs
-      WHERE status='queued' OR (status='processing' AND locked_at < NOW() - INTERVAL '5 minutes')
+      WHERE status='queued' OR (status='processing' AND attempts < 3 AND locked_at < NOW() - INTERVAL '5 minutes')
       ORDER BY created_at ASC FOR UPDATE SKIP LOCKED LIMIT 1
     )
     UPDATE dataset_jobs j SET status='processing',attempts=j.attempts+1,locked_at=NOW(),
@@ -71,6 +72,8 @@ function applyOperations(columns: DatasetColumn[], operations: Array<Record<stri
 }
 
 async function processTransform(job: Job) {
+  const current = await query<{ current_version: number }>('SELECT current_version FROM datasets WHERE id=$1',[job.dataset_id]);
+  if (Number(current.rows[0]?.current_version) !== job.version_number) throw new Error('A versão do dataset mudou antes do processamento. Crie um novo job sobre a versão atual.');
   const versionResult = await query<any>(
     'SELECT columns,storage_object_key,raw_object_key FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
     [job.dataset_id, job.version_number]
@@ -107,7 +110,7 @@ async function processTransform(job: Job) {
 
 async function processExport(job: Job) {
   const versionResult = await query<any>(
-    'SELECT columns,storage_object_key FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
+    'SELECT columns,storage_object_key,row_count FROM dataset_versions WHERE dataset_id=$1 AND version_number=$2',
     [job.dataset_id,job.version_number]
   );
   const version = versionResult.rows[0];
@@ -126,8 +129,8 @@ async function processExport(job: Job) {
     });
     const key = `workspaces/${job.workspace_id}/datasets/${job.dataset_id}/exports/${job.id}.csv`;
     const uploaded = await uploadObjectFromFile(outputPath,key,'text/csv; charset=utf-8');
-    await query('UPDATE dataset_jobs SET result_object_key=$2,result_filename=$3,processed_rows=(SELECT row_count FROM datasets WHERE id=$1) WHERE id=$4',
-      [job.dataset_id,key,'atlas-export-' + job.dataset_id + '.csv',job.id]);
+    await query('UPDATE dataset_jobs SET result_object_key=$2,result_filename=$3,processed_rows=$4 WHERE id=$5',
+      [job.dataset_id,key,'atlas-export-' + job.dataset_id + '.csv',Number(version.row_count),job.id]);
     await audit({workspaceId:job.workspace_id,actorId:job.requested_by,action:'dataset.export.completed',entityType:'dataset',entityId:job.dataset_id,metadata:{bytes:uploaded.size,format:'csv',version:job.version_number}});
   } finally {
     await rm(workDir,{recursive:true,force:true});
@@ -135,6 +138,11 @@ async function processExport(job: Job) {
 }
 
 async function processJob(job: Job) {
+  const heartbeat = setInterval(() => {
+    void query("UPDATE dataset_jobs SET locked_at=NOW(),updated_at=NOW() WHERE id=$1 AND status='processing'",[job.id])
+      .catch(error => console.error('Could not renew dataset job lease',job.id,error));
+  },30_000);
+  heartbeat.unref();
   try {
     if (job.job_type === 'transform') await processTransform(job);
     else await processExport(job);
@@ -144,7 +152,7 @@ async function processJob(job: Job) {
     const message=error instanceof Error?error.message.slice(0,1000):'Falha desconhecida no job.';
     await query("UPDATE dataset_jobs SET status='failed',error_message=$2,finished_at=NOW(),locked_at=NULL,updated_at=NOW() WHERE id=$1",[job.id,message]).catch(e=>console.error('Could not update failed job',e));
     console.error('Dataset job failed:',job.id,error);
-  }
+  } finally { clearInterval(heartbeat); }
 }
 
 async function main() {

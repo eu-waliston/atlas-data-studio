@@ -8,7 +8,9 @@ Atlas Data Studio é uma plataforma web modular de análise de dados. Esta entre
 
 - **Frontend:** React 19, TypeScript, Vite 8, React Router, Recharts 3 e Lucide.
 - **API:** Node.js 22, Express, TypeScript, Zod, Multer.
-- **Persistência:** PostgreSQL 17 com dados tabulares em JSONB.
+- **Persistência transacional:** PostgreSQL 17 para metadados, RBAC, versões e filas.
+- **Object storage:** MinIO local, compatível com S3, para arquivos brutos, Parquet e exportações.
+- **Engine analítica:** DuckDB Node API para conversão CSV → Parquet, consultas e transformações.
 - **Infra local:** Docker Compose.
 
 ## O que já funciona
@@ -18,14 +20,17 @@ Atlas Data Studio é uma plataforma web modular de análise de dados. Esta entre
 | Identidade | Cadastro, login, logout e sessão em cookie HTTP-only |
 | Workspace | Criação inicial automática, troca de workspace e membership |
 | RBAC | Papéis owner, admin, analyst e viewer aplicados na API |
-| Ingestão | CSV, XLS e XLSX, tamanho máximo configurável e limite de linhas |
+| Ingestão | CSV/TXT em streaming, com upload do original + Parquet ao MinIO; XLS/XLSX seguem no fluxo legado |
 | Catálogo | Listagem, preview, metadados, paginação e exclusão de datasets |
 | Qualidade | Tipo inferido, valores ausentes, cardinalidade, completude e estatística numérica |
 | Preparação | Renomear, remover, aparar espaços e preencher valores ausentes; cada transformação cria uma revisão imutável |
 | Análise | Agrupamento, filtros, agregações count/sum/avg/min/max e matriz de correlação de Pearson |
 | Visualização | Gráficos de barras, linha, área, pizza, KPI e tabela |
 | Dashboards | Salvar visualizações e recalcular os dados ao abrir um dashboard |
-| Exportação | Exportar dataset para CSV |
+| Exportação | CSV síncrono até 50 mil linhas; jobs assíncronos sobre Parquet para datasets maiores |
+| Armazenamento | Original e Parquet no MinIO, com metadados versionados no PostgreSQL |
+| Engine analítica | DuckDB executa agregações e correlação sobre Parquet quando disponível |
+| Jobs | Transformações versionadas e exportações em fila persistida no PostgreSQL |
 | Governança | Registro de auditoria, histórico de versões e restauração de datasets |
 
 ## Requisitos
@@ -46,10 +51,12 @@ Acesse:
 - Frontend: http://localhost:5174
 - API: http://localhost:4000/health
 - PostgreSQL: `localhost:5433` (usuário `atlas`, banco `atlas`)
+- MinIO API: `http://localhost:9000`
+- MinIO Console: `http://localhost:9001` (usuário local `atlas_minio`)
 
 Para testar a jornada, importe `samples/vendas_demo.csv` na tela **Datasets**. O arquivo usa separador `;` e inclui campos categóricos, números e datas.
 
-O primeiro cadastro cria uma organização, um workspace e o papel `owner`. Os dados do banco ficam no volume `atlas_pgdata`.
+O primeiro cadastro cria uma organização, um workspace e o papel `owner`. O banco fica no volume `atlas_pgdata`; os objetos ficam no volume `atlas_object_data`. Evite `docker compose down -v` em atualizações comuns, pois isso remove os volumes persistentes.
 
 Para encerrar:
 
@@ -132,6 +139,14 @@ Exemplo de transformação:
   ]
 }
 ```
+
+### Jobs assíncronos sobre Parquet
+
+- `POST /datasets/:datasetId/jobs` — `{ "type": "transform", "operations": [...] }` ou `{ "type": "export" }`
+- `GET /dataset-jobs/:jobId` — estado, progresso, erro e metadados do job
+- `GET /dataset-jobs/:jobId/download` — download autenticado de uma exportação concluída
+
+Os estados são `queued`, `processing`, `completed` e `failed`. Um dataset aceita um job por vez para evitar colisões de versão. O worker renova leases e limita tentativas em falhas por encerramento inesperado.
 
 ### Consultas analíticas
 
@@ -224,3 +239,11 @@ Estados possíveis: `queued`, `processing`, `completed` e `failed`.
 A ingestão maior não significa que todas as operações posteriores já sejam ilimitadas. O perfil de qualidade e as agregações usam as primeiras 50 mil linhas como amostra; transformações e exportação síncronas também ficam limitadas a 50 mil linhas para evitar consumo excessivo de memória. Exportação e transformação em streaming, object storage e DuckDB ainda são próximos incrementos.
 
 O arquivo bruto fica temporariamente em um volume Docker compartilhado entre API e worker. Esse volume é staging local, não substitui um object storage como MinIO ou S3.
+
+## Parquet, DuckDB e object storage
+
+A ingestão CSV/TXT gera um staging normalizado em disco, converte o arquivo para Parquet com compressão ZSTD via DuckDB e envia o arquivo bruto e o Parquet ao bucket S3 configurado. O PostgreSQL guarda metadados, versões, auditoria e filas. Linhas JSONB são preservadas para compatibilidade com datasets legados.
+
+O Compose local sobe MinIO e um worker independente de jobs analíticos. Em instalações próprias, configure `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY` e `S3_SECRET_KEY`. Ajuste `DUCKDB_THREADS`, `DUCKDB_MEMORY_LIMIT` e `DUCKDB_TEMP_DIR` conforme os recursos disponíveis.
+
+O benchmark manual executa consultas DuckDB sobre Parquet sintético em 100 mil, 500 mil, 1 milhão e 2 milhões de linhas: `cd backend && npm install && npm run benchmark:duckdb`. O teste reporta tempos, tamanho do Parquet e RSS; não substitui teste de carga ponta a ponta com rede, PostgreSQL e MinIO.

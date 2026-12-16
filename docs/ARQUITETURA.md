@@ -43,3 +43,14 @@ PostgreSQL              (temporary CSV/TXT)
 - Adicionar conectores externos e ingestão incremental/agendada.
 - Implementar métricas semânticas e linhagem.
 - Instrumentar API, worker, fila e consultas com OpenTelemetry.
+
+## Camada analítica e armazenamento de objetos
+
+- PostgreSQL permanece como catálogo transacional: workspaces, memberships, datasets, versões, auditoria e filas.
+- MinIO/S3 guarda originais, versões Parquet e exportações.
+- `dataset_versions` referencia `raw_object_key`, `storage_object_key` e `storage_format` por versão.
+- DuckDB materializa Parquet localmente em diretório temporário limitado por `DUCKDB_MEMORY_LIMIT` e `DUCKDB_THREADS`, executa SQL e remove temporários ao concluir.
+- O worker de ingestão cria Parquet e persiste a referência na versão 1. O worker analítico cria novas versões imutáveis para transformações e grava CSVs de exportação no MinIO.
+- Agregações/correlações usam DuckDB para versões com Parquet; leitura JSONB segue disponível como fallback.
+
+A fila de jobs é persistida no PostgreSQL. O worker usa `FOR UPDATE SKIP LOCKED`, lease renovável e limite de tentativas. A aplicação não recebe SQL arbitrário do usuário: identificadores são derivados das colunas do dataset e valores são validados no backend.

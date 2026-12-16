@@ -55,6 +55,11 @@ datasetJobsRouter.post('/datasets/:datasetId/jobs', asyncRoute(async (req: AuthR
     }
   }
 
+  const datasetActive = await query<{ count: string }>(
+    "SELECT COUNT(*)::text AS count FROM dataset_jobs WHERE dataset_id=$1 AND status IN ('queued','processing')",
+    [dataset.id]
+  );
+  if (Number(datasetActive.rows[0]?.count ?? 0) > 0) throw new HttpError(409, 'Este dataset já possui um job em andamento.');
   const active = await query<{ count: string }>(
     "SELECT COUNT(*)::text AS count FROM dataset_jobs WHERE workspace_id=$1 AND status IN ('queued','processing')",
     [dataset.workspace_id]

@@ -28,9 +28,7 @@ MVP funcional de analytics tabular, com autenticação, workspaces, governança 
 
 ## Ainda não implementado
 
-- MinIO/S3 ou outro object storage para arquivos brutos.
-- DuckDB/Parquet ou warehouse para armazenamento e consultas analíticas em escala.
-- Transformações, perfilamento completo e exportação em streaming.
+- Conectores externos, ingestão incremental/agendada e processamento distribuído.
 - Conectores a bancos externos, APIs e sincronização incremental/agendada.
 - SQL arbitrário read-only isolado e notebooks efêmeros.
 - Camada semântica completa, catálogo corporativo e linhagem ponta a ponta.
@@ -42,11 +40,15 @@ MVP funcional de analytics tabular, com autenticação, workspaces, governança 
 
 ## Limitações conhecidas
 
-- O volume `atlas_ingestion_files` é staging local compartilhado entre containers; não é object storage.
-- CSV/TXT assíncrono usa fila PostgreSQL com um worker por container nesta configuração.
+- O volume `atlas_ingestion_files` é staging temporário; MinIO persiste originais, Parquet e exportações.
+- DuckDB usa cópias temporárias locais dos objetos; o diretório temporário precisa de espaço em disco suficiente.
+- JSONB continua como caminho de compatibilidade; versões transformadas podem existir somente em Parquet.
+- CSV/TXT assíncrono gera objeto original e Parquet no MinIO, com fila PostgreSQL e worker de ingestão.
+- Jobs de transformação/exportação usam fila separada, lease renovável, progresso, tentativas limitadas e download autenticado.
+- Agregações e correlações usam DuckDB sobre Parquet quando disponível; datasets legados usam JSONB.
 - A inferência de tipos é baseada nas primeiras 1.000 linhas do CSV.
 - Perfilamento, agregações e correlação usam no máximo as primeiras 50 mil linhas.
-- Transformações e exportação síncronas recusam datasets acima de 50 mil linhas.
+- A interface encaminha transformações e exportações acima de 50 mil linhas para jobs DuckDB/Parquet quando a versão possui Parquet.
 - XLS/XLSX seguem sendo parseados no processo da API e continuam sujeitos aos limites síncronos.
 
 ## Validação
@@ -55,4 +57,8 @@ A execução integrada depende do workflow de CI do GitHub e do ambiente Docker 
 
 ## Próximo marco
 
-Migrar o staging local para MinIO, converter ingestões finalizadas para Parquet e executar perfilamento/consultas via DuckDB. Depois disso, implementar transformação e exportação em jobs, e realizar benchmark com datasets de 100 mil, 500 mil, 1 milhão e 2 milhões de linhas.
+Executar teste integrado real com MinIO/PostgreSQL, validar importação, agregação, transformação versionada e exportação autenticada; depois registrar benchmark ponta a ponta com datasets de 100 mil, 500 mil, 1 milhão e 2 milhões de linhas. Conectores externos, agendamento e processamento distribuído ficam para a fase seguinte.
+
+## Validação desta evolução
+
+O CI verifica build e testes unitários; o benchmark e o teste integrado MinIO/PostgreSQL devem ser executados em Docker antes de habilitar datasets grandes em produção. Limites de memória e threads não garantem capacidade em qualquer hardware.
