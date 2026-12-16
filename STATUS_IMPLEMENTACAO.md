@@ -5,7 +5,7 @@
 - Autenticação por cookie HTTP-only, workspaces, RBAC, logs de auditoria e sessões.
 - Ingestão CSV assíncrona em streaming, agora com duas passagens e inferência baseada no arquivo inteiro.
 - Tipos heterogêneos ou valores incompatíveis são preservados em `dataset_quarantine_rows`; registros limpos seguem para analytics. Endpoint protegido expõe a quarentena.
-- SeaweedFS continua disponível apenas no perfil local `local-storage`; o perfil de produção usa S3 externo configurável.
+- O perfil de produção usa PostgreSQL gerenciado externo (PITR/WAL deve ser habilitado no serviço) e S3 externo; os containers Postgres/SeaweedFS são apenas os perfis locais `local-db` e `local-storage`.
 - Terraform cria buckets primário/DR privados, versionamento, criptografia, CRR, S3 Replication Time Control, métricas e políticas IAM de privilégio mínimo.
 - Parquet/ZSTD com checksum SHA-256, cache local por chave+checksum, TTL, limite de bytes e validação de conteúdo.
 - DuckDB com limites configuráveis de threads/memória, concorrência limitada e volume dedicado para spill.
@@ -25,7 +25,7 @@
 
 - O Terraform foi escrito e validado no CI, mas ainda precisa ser revisado/aplicado na conta AWS do ambiente. CRR/RTC gera custos e a replicação é assíncrona.
 - A limpeza versionada espera todas as versões da chave confirmarem `ReplicationStatus=COMPLETED`. Objetos antigos exigem S3 Batch Replication; caso contrário, a outbox mantém a exclusão pendente/falha em vez de declarar apagamento concluído.
-- O S3 DR bucket não substitui replicação/PITR do PostgreSQL. A meta RPO ≤15 min para o banco exige WAL/PITR gerenciado.
+- O S3 DR bucket não substitui replicação/PITR do PostgreSQL. A meta RPO ≤15 min para o banco exige WAL/PITR gerenciado e monitorado.
 - Cache é local a cada instância/worker (volume compartilhado no Compose); não é cache distribuído entre regiões. O limite é uma meta operacional e precisa de dimensionamento conforme o tamanho dos datasets.
 - Tipos de job já estão separados por processo, mas isolamento/escala horizontal e limites definitivos precisam de benchmark com perfil de hardware real.
 - O OIDC precisa ser conectado ao IdP escolhido e validado com tenant/client real; MFA TOTP foi incluída no fluxo local, mas o fluxo corporativo precisa ser testado no provedor real.
