@@ -49,6 +49,12 @@ S3_DR_BUCKET = os.getenv("S3_DR_BUCKET") or None
 S3_DR_REGION = os.getenv("S3_DR_REGION", "")
 S3_DR_ENDPOINT = os.getenv("S3_DR_ENDPOINT") or None
 S3_VERSIONED_STORAGE = os.getenv("S3_VERSIONED_STORAGE", "false").lower() == "true"
+DATABASE_SSLMODE = os.getenv("DATABASE_SSLMODE", "require" if NODE_ENV == "production" else "disable")
+DATABASE_SSLROOTCERT = os.getenv("DATABASE_SSLROOTCERT") or None
+if DATABASE_SSLMODE not in {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}:
+    raise RuntimeError("DATABASE_SSLMODE must be a supported libpq SSL mode.")
+if NODE_ENV == "production" and DATABASE_SSLMODE in {"disable", "allow", "prefer"}:
+    raise RuntimeError("Production database connections must use require, verify-ca or verify-full.")
 if NODE_ENV == "production" and S3_VERSIONED_STORAGE and (not S3_DR_BUCKET or not S3_DR_REGION):
     raise RuntimeError("Versioned production storage requires S3_DR_BUCKET and S3_DR_REGION.")
 PARQUET_CACHE_DIR = Path(os.getenv("PARQUET_CACHE_DIR", "/data/cache"))
@@ -134,7 +140,10 @@ def duckdb_connect():
 
 
 def db():
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    options: dict[str, Any] = {"row_factory": dict_row, "sslmode": DATABASE_SSLMODE}
+    if DATABASE_SSLROOTCERT:
+        options["sslrootcert"] = DATABASE_SSLROOTCERT
+    return psycopg.connect(DATABASE_URL, **options)
 
 
 def require_internal(x_atlas_engine_key: str | None = Header(default=None)):
