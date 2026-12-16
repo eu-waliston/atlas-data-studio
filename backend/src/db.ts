@@ -7,7 +7,7 @@ export const pool = new Pool({
   max: 12,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
-  ssl: config.nodeEnv === 'production' ? { rejectUnauthorized: true } : undefined
+  ssl: config.databaseSsl ? { rejectUnauthorized: true } : undefined
 });
 
 pool.on('error', (error) => {

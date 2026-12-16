@@ -25,15 +25,38 @@ app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
 
-app.get('/health', async (_req, res) => {
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'atlas-api' });
+});
+
+app.get('/readyz', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'ok', service: 'atlas-api', database: 'connected' });
+    const response = await fetch(config.engineUrl + '/health', { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error('Analytics engine is not ready');
+    res.json({ status: 'ready', service: 'atlas-api', database: 'connected', analyticsEngine: 'connected' });
   } catch {
-    res.status(503).json({ status: 'error', service: 'atlas-api', database: 'unavailable' });
+    res.status(503).json({ status: 'not_ready', service: 'atlas-api', dependencies: 'unavailable' });
   }
 });
 
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    console.log(JSON.stringify({
+      level: 'info', event: 'http.request', method: req.method, path: req.path,
+      status: res.statusCode, durationMs: Date.now() - startedAt
+    }));
+  });
+  next();
+});
+
+app.use('/api/v1', rateLimit({
+  windowMs: 60 * 1000,
+  limit: config.apiRateLimitMax,
+  standardHeaders: true,
+  legacyHeaders: false
+}));
 app.use('/api/v1/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 40, standardHeaders: true, legacyHeaders: false }), authRouter);
 app.use('/api/v1', authenticate);
 app.use('/api/v1/workspaces', workspaceRouter);
