@@ -13,6 +13,7 @@ import { ExplorePage } from './pages/ExplorePage';
 import { DashboardsPage, DashboardDetailPage } from './pages/DashboardsPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SecurityPage } from './pages/SecurityPage';
 
 export type User = { id: string; fullName: string; email: string };
 export type Workspace = { id: string; name: string; role: 'owner'|'admin'|'analyst'|'viewer' };
@@ -22,15 +23,34 @@ export const useApp = () => { const value = useContext(AppContext); if (!value) 
 
 function AuthPage({ mode, onAuthenticated }: { mode: 'login'|'register'; onAuthenticated: (user: User) => void }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [oidcEnabled, setOidcEnabled] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('mfa') === 'required') setMfaRequired(true);
+    if (params.get('oidc_error')) setError('Não foi possível concluir o login SSO. Verifique a configuração do provedor.');
+    if (mode === 'login') api.get('/auth/oidc/status').then((r) => setOidcEnabled(Boolean(r.data.enabled))).catch(() => setOidcEnabled(false));
+  }, [mode, location.search]);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setError(''); setLoading(true);
     try {
-      const response = await api.post(`/auth/${mode}`, mode === 'register' ? { fullName, email, password } : { email, password });
+      const response = mfaRequired
+        ? await api.post('/auth/mfa/verify', { code: totpCode })
+        : await api.post(`/auth/${mode}`, mode === 'register' ? { fullName, email, password } : { email, password });
+      if (response.data.mfaRequired) {
+        setMfaRequired(true);
+        setPassword('');
+        return;
+      }
       onAuthenticated(response.data.user); navigate('/', { replace: true });
     } catch (err) { setError(err instanceof Error ? err.message : 'Falha na autenticação.'); }
     finally { setLoading(false); }
@@ -47,9 +67,12 @@ function AuthPage({ mode, onAuthenticated }: { mode: 'login'|'register'; onAuthe
       <p className="muted">{mode === 'login' ? 'Acesse seu workspace e continue suas análises.' : 'Seu primeiro workspace será criado automaticamente.'}</p>
       {mode === 'register' && <label>Nome completo<input value={fullName} onChange={e=>setFullName(e.target.value)} placeholder="Como devemos chamar você?" autoComplete="name" required minLength={2}/></label>}
       <label>E-mail<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="voce@empresa.com" autoComplete="email" required/></label>
-      <label>Senha<input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Mínimo de 10 caracteres" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required minLength={mode === 'register' ? 10 : 1}/></label>
+      {!mfaRequired && <label>Senha<input type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Mínimo de 10 caracteres" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required minLength={mode === 'register' ? 10 : 1}/></label>}
+      {mfaRequired && <label>Código de autenticação<input inputMode="numeric" autoComplete="one-time-code" value={totpCode} onChange={e=>setTotpCode(e.target.value)} placeholder="Código do aplicativo ou recuperação" required minLength={6}/></label>}
+      {mfaRequired && <p className="muted">Confirme sua identidade com o aplicativo autenticador ou um código de recuperação.</p>}
       {error && <div className="alert error">{error}</div>}
-      <button className="button primary full" disabled={loading}>{loading ? 'Processando…' : mode === 'login' ? 'Entrar no Atlas' : 'Criar conta'}<span>↗</span></button>
+      <button className="button primary full" disabled={loading}>{loading ? 'Processando…' : mfaRequired ? 'Verificar código' : mode === 'login' ? 'Entrar no Atlas' : 'Criar conta'}<span>↗</span></button>
+      {mode === 'login' && oidcEnabled && !mfaRequired && <a className="button secondary full" href="/api/v1/auth/oidc/start">Entrar com SSO corporativo ↗</a>}
       <div className="auth-switch">{mode === 'login' ? 'Ainda não tem uma conta?' : 'Já possui uma conta?'} <Link to={mode === 'login' ? '/register' : '/login'}>{mode === 'login' ? 'Criar conta' : 'Fazer login'}</Link></div>
       <div className="auth-security"><ShieldCheck size={15}/> Sessão protegida · Seus dados pertencem ao seu workspace</div>
     </form></section>
@@ -70,6 +93,7 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
     if (location.pathname === '/dashboards') return ['Dashboards', 'Organize análises em painéis compartilháveis.'];
     if (location.pathname === '/audit') return ['Auditoria', 'Acompanhe as atividades realizadas no workspace.'];
     if (location.pathname === '/settings') return ['Administração', 'Gerencie workspaces, membros e permissões.'];
+    if (location.pathname === '/security') return ['Segurança da conta', 'Proteja seu acesso e gerencie seus dados pessoais.'];
     return ['Atlas Data Studio', ''];
   }, [location.pathname]);
   const nav = [
@@ -78,6 +102,9 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
       { to: '/datasets', label: 'Datasets', icon: Database },
       { to: '/explore', label: 'Explorar dados', icon: Sparkles },
       { to: '/dashboards', label: 'Dashboards', icon: BarChart3 }
+    ]},
+    { label: 'CONTA', items: [
+      { to: '/security', label: 'Segurança da conta', icon: ShieldCheck }
     ]},
     ...(workspace && ['owner','admin'].includes(workspace.role) ? [{ label: 'GOVERNANÇA', items: [
       { to: '/audit', label: 'Auditoria', icon: ShieldCheck },
@@ -135,6 +162,7 @@ export default function App() {
     <Route path="/dashboards/:dashboardId" element={<DashboardDetailPage/>}/>
     <Route path="/audit" element={<AuditPage/>}/>
     <Route path="/settings" element={<SettingsPage/>}/>
+    <Route path="/security" element={<SecurityPage/>}/>
     <Route path="*" element={<Navigate to="/" replace/>}/>
   </Routes></Shell></AppContext.Provider>;
 }
