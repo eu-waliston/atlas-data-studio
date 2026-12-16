@@ -73,9 +73,12 @@ services:
   db-restore:
     image: postgres:17-alpine
     profiles: ["operations"]
-    entrypoint: ["pg_restore"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - exec pg_restore --clean --if-exists --no-owner --no-acl --dbname="$ATLAS_DATABASE_URL"
     environment:
       ATLAS_DATABASE_URL: ${ATLAS_DATABASE_URL:?Set ATLAS_DATABASE_URL}
+      PGSSLMODE: ${ATLAS_PGSSLMODE:-require}
     networks: [backend]
 
   object-storage:
